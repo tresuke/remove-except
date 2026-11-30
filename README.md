@@ -28,30 +28,30 @@ Choose the method that fits your setup:
 
 ### Prebuilt Binaries
 
-The `v0.6.0` [GitHub Release](https://github.com/tresuke/remove-except/releases/tag/v0.6.0) provides prebuilt binaries for Windows x64 and Linux x64. The older `v0.2.4` release provides source code only.
+The `v0.7.0` [GitHub Release](https://github.com/tresuke/remove-except/releases/tag/v0.7.0) will provide prebuilt binaries for Windows x64 and Linux x64 after publication. The assets are not available before then. The older `v0.2.4` release provides source code only.
 
-Version `v0.6.0` adds file-size conditions, opt-in deletion safety guards, and static Bash and PowerShell completions. It also improves terminal-width-aware help. Version `v0.5.1` supports modification-time options and JSON schema 2, but not these additions.
+Version `v0.7.0` changes glob character classes so they cannot match `/`, adds ASCII POSIX character classes, and limits nested brace alternations to 100 levels. Existing patterns may keep different items and therefore change deletion targets; review a full dry run after upgrading. Version `v0.6.0` added file-size conditions, opt-in deletion safety guards, and static Bash and PowerShell completions. It also improved terminal-width-aware help.
 
 Download the archives and checksums from the GitHub Release **Assets**:
 
 | Platform | Archive | SHA-256 file |
 | --- | --- | --- |
-| Windows x64 (MSVC) | `remove-except-v0.6.0-x86_64-pc-windows-msvc.zip` | `remove-except-v0.6.0-x86_64-pc-windows-msvc.zip.sha256` |
-| Linux x64 (GNU) | `remove-except-v0.6.0-x86_64-unknown-linux-gnu.tar.gz` | `remove-except-v0.6.0-x86_64-unknown-linux-gnu.tar.gz.sha256` |
+| Windows x64 (MSVC) | `remove-except-v0.7.0-x86_64-pc-windows-msvc.zip` | `remove-except-v0.7.0-x86_64-pc-windows-msvc.zip.sha256` |
+| Linux x64 (GNU) | `remove-except-v0.7.0-x86_64-unknown-linux-gnu.tar.gz` | `remove-except-v0.7.0-x86_64-unknown-linux-gnu.tar.gz.sha256` |
 
 The Linux binary is built in Ubuntu 22.04 and requires glibc 2.35 or later. Ubuntu is the supported Linux platform; the glibc requirement alone does not guarantee compatibility with other distributions. macOS, ARM64, and musl binaries are not included. Prebuilt binaries do not require a Rust toolchain.
 
 Before extracting or running the binary, verify the archive's SHA-256. On Windows, compare the hash from `Get-FileHash` with the first field in the checksum file (case-insensitive); do not continue if they differ:
 
 ```powershell
-Get-FileHash .\remove-except-v0.6.0-x86_64-pc-windows-msvc.zip -Algorithm SHA256
-Get-Content .\remove-except-v0.6.0-x86_64-pc-windows-msvc.zip.sha256
+Get-FileHash .\remove-except-v0.7.0-x86_64-pc-windows-msvc.zip -Algorithm SHA256
+Get-Content .\remove-except-v0.7.0-x86_64-pc-windows-msvc.zip.sha256
 ```
 
 On Ubuntu, place the archive and checksum in the same directory and run:
 
 ```sh
-sha256sum --check remove-except-v0.6.0-x86_64-unknown-linux-gnu.tar.gz.sha256
+sha256sum --check remove-except-v0.7.0-x86_64-unknown-linux-gnu.tar.gz.sha256
 ```
 
 Also verify the archive's GitHub Actions build provenance with GitHub CLI, replacing `<archive-path>` with the downloaded archive's path:
@@ -65,24 +65,24 @@ The attestation is registered with GitHub, not supplied as a separate Release as
 After verification, extract the archive:
 
 ```powershell
-Expand-Archive -LiteralPath .\remove-except-v0.6.0-x86_64-pc-windows-msvc.zip -DestinationPath .\remove-except-v0.6.0
+Expand-Archive -LiteralPath .\remove-except-v0.7.0-x86_64-pc-windows-msvc.zip -DestinationPath .\remove-except-v0.7.0
 ```
 
 ```sh
-tar -xzf remove-except-v0.6.0-x86_64-unknown-linux-gnu.tar.gz
+tar -xzf remove-except-v0.7.0-x86_64-unknown-linux-gnu.tar.gz
 ```
 
 Each archive contains a platform-named directory with `remove-except.exe` (Windows) or `remove-except` (Ubuntu), both READMEs, and both project licenses. Add the directory containing the executable to `PATH`, then check `remove-except --version`.
 
 ### Install from Source
 
-Install Rust 1.88 or later, then install from the published `v0.6.0` tag:
+Install Rust 1.88 or later, then install from the `v0.7.0` tag after it is created:
 
 ```sh
-cargo install --git https://github.com/tresuke/remove-except --tag v0.6.0 --locked
+cargo install --git https://github.com/tresuke/remove-except --tag v0.7.0 --locked
 ```
 
-To install the latest default-branch source, omit the tag. It may include changes not present in the published `v0.6.0` release:
+To install the latest default-branch source, omit the tag. It may include changes not present in the `v0.7.0` release:
 
 ```sh
 cargo install --git https://github.com/tresuke/remove-except --locked
@@ -128,7 +128,7 @@ remove-except --root work --dry-run keep.txt '**/*.md'
 
 ## Options
 
-This README documents the source in this repository. The `v0.6.0` release tag contains this version's behavior; later default-branch changes may differ. A development build can report the same `--version` as a published build; use `remove-except --help` to check which options are available. Help confirms available features, not where the executable came from. For the exact behavior of published `v0.6.0`, see [that version's README](https://github.com/tresuke/remove-except/blob/v0.6.0/README.md).
+This README documents the source in this repository. The `v0.7.0` tag will contain this version's behavior; later default-branch changes may differ. A development build can report the same `--version` as a published build; use `remove-except --help` to check which options are available. Help confirms available features, not where the executable came from. For the exact behavior of the `v0.7.0` tag, see [that version's README](https://github.com/tresuke/remove-except/blob/v0.7.0/README.md).
 
 | Option | Description |
 | --- | --- |
@@ -199,7 +199,7 @@ On a guard violation, normal and `--force` runs report the violations and reject
 
 ### Shared Time and Size Rules
 
-Version `v0.6.0` supports both modification-time and file-size filters. Version `v0.5.1` supports modification-time filters only.
+Version `v0.7.0` supports both modification-time and file-size filters. Version `v0.5.1` supports modification-time filters only.
 
 Multiple patterns use OR semantics; every specified modification-time and file-size bound must also match. If either kind of filter is active, only regular files matching at least one supplied pattern (if any) and every active bound can directly match. Directories, symlinks, and special files cannot directly match. Ancestor directories of directly matched files are kept even when the directories themselves do not match a pattern.
 
@@ -496,7 +496,7 @@ $OutputEncoding = $utf8
 
 With `--format json`, the pre-deletion plan is written to standard output as exactly one JSON object. It contains no status label, legend, colors, or warnings. Warnings, confirmation prompts, and messages such as `Aborted.` and `Removal complete.` are written to standard error.
 
-Version `v0.6.0` uses schema 2 and includes guard settings, guard violations, and file-size bounds in `selection`. Published `v0.5.1` also uses schema 2 but does not include these fields; see [that version's JSON specification](https://github.com/tresuke/remove-except/blob/v0.5.1/README.md#json-output).
+Version `v0.7.0` continues to use schema 2 and includes the guard settings, guard violations, and file-size bounds in `selection` added in `v0.6.0`. Published `v0.5.1` also uses schema 2 but does not include these fields; see [that version's JSON specification](https://github.com/tresuke/remove-except/blob/v0.5.1/README.md#json-output).
 
 ```json
 {
@@ -577,6 +577,12 @@ A dry-run guard violation does not itself change the exit code. JSON or successf
 If an error occurs during deletion (exit code 1), items already deleted are not restored.
 
 ## Versioning and Compatibility
+
+### Upgrading from v0.6.0 to v0.7.0
+
+- With globset 0.4.22, character classes `[]` no longer match `/`, including when `/` is listed explicitly or included by a negation or range. If an earlier pattern matched `/`, it may now keep different items and change deletion targets. Review every item with `--dry-run` and without `--summary` before deleting.
+- ASCII POSIX character classes are supported. Nested brace alternations are limited to 100 levels; deeper patterns are invalid (exit code 2) and do not delete anything.
+- JSON schema 2, the public library API, MSRV 1.88, and Windows/Ubuntu support are unchanged.
 
 ### Upgrading from v0.5.1 to v0.6.0
 
