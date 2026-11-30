@@ -277,6 +277,7 @@ Common glob syntax:
 | `**/*.md` | Item paths ending in `.md` directly under the processing directory or in nested directories. `**/` matches zero or more directory levels. |
 | `reports/report?.csv` | `?` matches one Unicode scalar value except `/`. In this example, it matches `report1.csv` and `report2.csv`. |
 | `reports/report[12].csv` | `[]` matches one listed Unicode scalar value. In this example, it matches `report1.csv` and `report2.csv`. |
+| `reports/report[[:digit:]].csv` | POSIX class `[:digit:]` matches one ASCII digit. |
 
 To limit a glob to a particular subdirectory, include its path relative to the processing directory in the pattern.
 
@@ -327,6 +328,12 @@ Absolute patterns are compared with the processing directory after symbolic link
 Patterns support `*`, `**`, `?`, character classes `[]`, and alternation `{a,b}`. See the examples above for `*`, `**`, `?`, a character class, and path-separator behavior.
 
 `?` and a character class each match one Unicode scalar value, not one byte or one user-perceived grapheme. A character made from a base character and combining marks therefore requires multiple `?` wildcards.
+
+Character classes `[]` never match `/`, including when `/` is listed explicitly or included by a negation or range. POSIX character classes use ASCII ranges, independent of locale; supported names are `alnum`, `alpha`, `blank`, `cntrl`, `digit`, `graph`, `lower`, `print`, `punct`, `space`, `upper`, and `xdigit`. For example, `[[:alpha:]]` uses the ASCII letter ranges. Windows' normal Unicode simple case folding also applies.
+
+Brace alternations `{a,b}` may be nested up to 100 levels. Deeper patterns are invalid globs and fail with exit code 2.
+
+Earlier versions could allow a character class to match `/`. Classes no longer match separators, so `dir[/]file.txt` does not keep `dir/file.txt`. POSIX classes also have new meaning; existing patterns may therefore produce different keep/delete results. After upgrading, review every item with `--dry-run` and without `--summary`.
 
 On Ubuntu, `**` also matches items whose names contain newlines. Escape a literal backslash as `\\`; following text such as `x80` remains literal, not a hexadecimal escape. Correcting Unicode matching can change keep/delete results compared with the previous byte-based matching on Ubuntu. Review all items with `--dry-run` and without `--summary` before deleting.
 
