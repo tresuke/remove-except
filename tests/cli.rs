@@ -2597,6 +2597,116 @@ fn unicode_globs_match_question_marks_and_classes_by_scalar() {
     }
 }
 
+#[test]
+fn character_classes_do_not_match_path_separators() {
+    let temp = assert_fs::TempDir::new().unwrap();
+    for path in ["dir/file.txt", "dir/other.txt"] {
+        temp.child(path).write_str(path).unwrap();
+    }
+
+    for pattern in ["dir[/]file.txt", "dir[^x]file.txt", "dir[.-0]file.txt"] {
+        let output = Command::cargo_bin("remove-except")
+            .unwrap()
+            .current_dir(temp.path())
+            .args(["--dry-run", "--format", "json", pattern])
+            .assert()
+            .success()
+            .get_output()
+            .clone();
+        let plan = parse_json_stdout(&output);
+        assert_eq!(plan["direct_match_count"], 0, "{pattern:?}");
+        assert!(
+            relative_paths(&plan, "keep_items").is_empty(),
+            "{pattern:?}"
+        );
+        assert!(
+            relative_paths(&plan, "delete_items").contains(&"dir/file.txt".to_owned()),
+            "{pattern:?}"
+        );
+    }
+}
+
+#[test]
+fn posix_character_classes_match_ascii_letters_and_digits() {
+    let temp = assert_fs::TempDir::new().unwrap();
+    for name in ["fileA.txt", "file7.txt", "file!.txt"] {
+        temp.child(name).write_str(name).unwrap();
+    }
+
+    for (pattern, expected_kept, expected_deleted) in [
+        (
+            "file[[:alpha:]].txt",
+            "fileA.txt",
+            ["file7.txt", "file!.txt"],
+        ),
+        (
+            "file[[:digit:]].txt",
+            "file7.txt",
+            ["fileA.txt", "file!.txt"],
+        ),
+    ] {
+        let output = Command::cargo_bin("remove-except")
+            .unwrap()
+            .current_dir(temp.path())
+            .args(["--dry-run", "--format", "json", pattern])
+            .assert()
+            .success()
+            .get_output()
+            .clone();
+        let plan = parse_json_stdout(&output);
+        assert_eq!(plan["direct_match_count"], 1, "{pattern:?}");
+        assert_eq!(
+            relative_paths(&plan, "keep_items"),
+            [expected_kept],
+            "{pattern:?}"
+        );
+        let deleted = relative_paths(&plan, "delete_items");
+        for path in expected_deleted {
+            assert!(
+                deleted.contains(&path.to_owned()),
+                "{pattern:?} should delete {path}"
+            );
+        }
+    }
+}
+
+#[test]
+fn alternations_allow_100_nested_groups_and_reject_deeper_patterns() {
+    let temp = assert_fs::TempDir::new().unwrap();
+    temp.child("keep.txt").write_str("keep").unwrap();
+    temp.child("remove.txt").write_str("remove").unwrap();
+
+    let allowed_pattern = format!("{}keep.txt{}", "{".repeat(100), "}".repeat(100));
+    let output = Command::cargo_bin("remove-except")
+        .unwrap()
+        .current_dir(temp.path())
+        .args(["--dry-run", "--format", "json"])
+        .arg(&allowed_pattern)
+        .assert()
+        .success()
+        .get_output()
+        .clone();
+    let plan = parse_json_stdout(&output);
+    assert_eq!(plan["direct_match_count"], 1);
+    assert_eq!(relative_paths(&plan, "keep_items"), ["keep.txt"]);
+    assert_eq!(relative_paths(&plan, "delete_items"), ["remove.txt"]);
+
+    let rejected_pattern = format!("{}keep.txt{}", "{".repeat(101), "}".repeat(101));
+    let output = Command::cargo_bin("remove-except")
+        .unwrap()
+        .current_dir(temp.path())
+        .args(["--force"])
+        .arg(&rejected_pattern)
+        .assert()
+        .code(2)
+        .get_output()
+        .clone();
+    assert!(output.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("Invalid glob pattern"));
+    temp.child("keep.txt").assert("keep");
+    temp.child("remove.txt").assert("remove");
+}
+
 #[cfg(unix)]
 #[test]
 fn recursive_globs_keep_paths_containing_newlines() {
