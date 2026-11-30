@@ -28,7 +28,7 @@ Choose the method that fits your setup:
 
 ### Prebuilt Binaries
 
-The `v0.7.0` [GitHub Release](https://github.com/tresuke/remove-except/releases/tag/v0.7.0) will provide prebuilt binaries for Windows x64 and Linux x64 after publication. The assets are not available before then. The older `v0.2.4` release provides source code only.
+The `v0.7.0` [GitHub Release](https://github.com/tresuke/remove-except/releases/tag/v0.7.0) provides prebuilt binaries for Windows x64 and Linux x64. The older `v0.2.4` release provides source code only.
 
 Version `v0.7.0` changes glob character classes so they cannot match `/`, adds ASCII POSIX character classes, and limits nested brace alternations to 100 levels. Existing patterns may keep different items and therefore change deletion targets; review a full dry run after upgrading. Version `v0.6.0` added file-size conditions, opt-in deletion safety guards, and static Bash and PowerShell completions. It also improved terminal-width-aware help.
 
@@ -76,13 +76,13 @@ Each archive contains a platform-named directory with `remove-except.exe` (Windo
 
 ### Install from Source
 
-Install Rust 1.88 or later, then install from the `v0.7.0` tag after it is created:
+Install Rust 1.88 or later, then install from the published `v0.7.0` tag:
 
 ```sh
 cargo install --git https://github.com/tresuke/remove-except --tag v0.7.0 --locked
 ```
 
-To install the latest default-branch source, omit the tag. It may include changes not present in the `v0.7.0` release:
+To install the latest default-branch source, omit the tag. It may include changes not present in the published `v0.7.0` release:
 
 ```sh
 cargo install --git https://github.com/tresuke/remove-except --locked
@@ -92,11 +92,13 @@ You can also clone the repository and install from its top-level directory with 
 
 ### Install from crates.io
 
-See the [remove-except crates.io page](https://crates.io/crates/remove-except) for the latest published version and details. Install Rust 1.88 or later and run:
+Version `0.7.0` is published on crates.io. Install Rust 1.88 or later and run:
 
 ```sh
-cargo install remove-except --locked
+cargo install remove-except --version 0.7.0 --locked
 ```
+
+See the [remove-except crates.io page](https://crates.io/crates/remove-except) for package details.
 
 ## Quick Start
 
@@ -128,7 +130,7 @@ remove-except --root work --dry-run keep.txt '**/*.md'
 
 ## Options
 
-This README documents the source in this repository. The `v0.7.0` tag will contain this version's behavior; later default-branch changes may differ. A development build can report the same `--version` as a published build; use `remove-except --help` to check which options are available. Help confirms available features, not where the executable came from. For the exact behavior of the `v0.7.0` tag, see [that version's README](https://github.com/tresuke/remove-except/blob/v0.7.0/README.md).
+This README documents the source in this repository. The published `v0.7.0` tag contains this version's behavior; later default-branch changes may differ. A development build can report the same `--version` as a published build; use `remove-except --help` to check which options are available. Help confirms available features, not where the executable came from. For the exact behavior of the `v0.7.0` tag, see [that version's README](https://github.com/tresuke/remove-except/blob/v0.7.0/README.md).
 
 | Option | Description |
 | --- | --- |

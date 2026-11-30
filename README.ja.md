@@ -28,7 +28,7 @@
 
 ### ビルド済みバイナリー
 
-`v0.7.0` の [GitHub Release](https://github.com/tresuke/remove-except/releases/tag/v0.7.0) から、公開後にWindows x64／Linux x64向けのビルド済みバイナリーを取得できます。公開前はAssetsを利用できません。以前の `v0.2.4` リリースはソースコードのみを提供します。
+`v0.7.0` の [GitHub Release](https://github.com/tresuke/remove-except/releases/tag/v0.7.0) では、Windows x64／Linux x64向けのビルド済みバイナリーを提供しています。以前の `v0.2.4` リリースはソースコードのみを提供します。
 
 `v0.7.0` ではglobの文字クラスが `/` に一致しない仕様、ASCII POSIX文字クラス、波括弧alternationの入れ子深度上限100を適用します。以前のglobパターンと保持・削除対象が変わる場合があるため、更新後は全項目をdry-runで確認してください。`v0.6.0` ではファイルサイズ条件、任意指定の削除安全ガード、Bash／PowerShell 用の静的な補完スクリプトを追加し、端末幅に応じたヘルプ表示にも対応しました。
 
@@ -76,13 +76,13 @@ tar -xzf remove-except-v0.7.0-x86_64-unknown-linux-gnu.tar.gz
 
 ### ソースからのインストール
 
-Rust 1.88 以降を用意し、作成後の `v0.7.0` タグを指定してインストールします。
+Rust 1.88 以降を用意し、公開済みの `v0.7.0` タグを指定してインストールします。
 
 ```sh
 cargo install --git https://github.com/tresuke/remove-except --tag v0.7.0 --locked
 ```
 
-既定ブランチの最新ソースからインストールする場合は、タグを省略します。`v0.7.0` より後の変更が含まれる場合があります。
+既定ブランチの最新ソースからインストールする場合は、タグを省略します。公開済みの `v0.7.0` にない変更が含まれる場合があります。
 
 ```sh
 cargo install --git https://github.com/tresuke/remove-except --locked
@@ -92,10 +92,10 @@ cargo install --git https://github.com/tresuke/remove-except --locked
 
 ### crates.io からのインストール
 
-crates.io で公開されている最新バージョンと詳細は、[remove-except のページ](https://crates.io/crates/remove-except)を確認してください。Rust 1.88 以降を用意し、次のコマンドでインストールします。
+crates.io では `remove-except 0.7.0` が公開されています。Rust 1.88 以降を用意し、次のコマンドでインストールします。[remove-except のページ](https://crates.io/crates/remove-except)で公開版の詳細を確認できます。
 
 ```sh
-cargo install remove-except --locked
+cargo install remove-except --version 0.7.0 --locked
 ```
 
 ## クイックスタート
@@ -128,7 +128,7 @@ remove-except --root work --dry-run keep.txt '**/*.md'
 
 ## オプション一覧
 
-このREADMEはリポジトリー内のソースを説明します。作成後の `v0.7.0` タグにはこの版の動作が含まれますが、その後の既定ブランチの変更は異なる場合があります。開発ビルドも公開ビルドと同じ `--version` を表示する場合があります。利用中のビルドで使えるオプションは `remove-except --help` で確認してください。ヘルプは機能の有無を示しますが、実行ファイルの出所を証明するものではありません。`v0.7.0` タグの正確な動作は[その版のREADME](https://github.com/tresuke/remove-except/blob/v0.7.0/README.ja.md)を参照してください。
+このREADMEはリポジトリー内のソースを説明します。公開済みの `v0.7.0` タグにはこの版の動作が含まれますが、その後の既定ブランチの変更は異なる場合があります。開発ビルドも公開ビルドと同じ `--version` を表示する場合があります。利用中のビルドで使えるオプションは `remove-except --help` で確認してください。ヘルプは機能の有無を示しますが、実行ファイルの出所を証明するものではありません。`v0.7.0` タグの正確な動作は[その版のREADME](https://github.com/tresuke/remove-except/blob/v0.7.0/README.ja.md)を参照してください。
 
 | オプション | 説明 |
 | --- | --- |
