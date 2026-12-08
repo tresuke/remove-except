@@ -30,7 +30,7 @@ Choose the method that fits your setup:
 
 The `v0.7.0` [GitHub Release](https://github.com/tresuke/remove-except/releases/tag/v0.7.0) provides prebuilt binaries for Windows x64 and Linux x64. The older `v0.2.4` release provides source code only.
 
-After `v0.7.1` is published, its GitHub Release will provide Windows x64 and Linux x64 archives and checksums. Check the [releases page](https://github.com/tresuke/remove-except/releases) for availability.
+After `v0.7.2` is published, its GitHub Release will provide Windows x64 and Linux x64 archives and checksums. Check the [releases page](https://github.com/tresuke/remove-except/releases) for availability.
 
 Version `v0.7.0` changes glob character classes so they cannot match `/`, adds ASCII POSIX character classes, and limits nested brace alternations to 100 levels. Existing patterns may keep different items and therefore change deletion targets; review a full dry run after upgrading. Version `v0.6.0` added file-size conditions, opt-in deletion safety guards, and static Bash and PowerShell completions. It also improved terminal-width-aware help.
 
@@ -80,7 +80,7 @@ Each archive contains a platform-named directory with `remove-except.exe` (Windo
 
 Install Rust 1.88 or later, then install from the published `v0.7.0` tag:
 
-After the `v0.7.1` tag is published, replace `v0.7.0` with `v0.7.1` in the command below.
+After the `v0.7.2` tag is published, replace `v0.7.0` with `v0.7.2` in the command below.
 
 ```sh
 cargo install --git https://github.com/tresuke/remove-except --tag v0.7.0 --locked
@@ -98,7 +98,7 @@ You can also clone the repository and install from its top-level directory with 
 
 Version `0.7.0` is published on crates.io. Install Rust 1.88 or later and run:
 
-After `0.7.1` is published on crates.io, replace the version in the command below with `0.7.1`.
+After `0.7.2` is published on crates.io, replace the version in the command below with `0.7.2`.
 
 ```sh
 cargo install remove-except --version 0.7.0 --locked
@@ -586,10 +586,11 @@ If an error occurs during deletion (exit code 1), items already deleted are not 
 
 ## Versioning and Compatibility
 
-### Upgrading from v0.7.0 to v0.7.1
+### Upgrading from v0.7.0 to v0.7.2
 
 - A time-zone dependency update restores rejection of ambiguous boundaries. For example, with `TZ=EST1EDT,M10.1.0,0/0`, the boundary `2021-12-31T23:30:00` was accepted in v0.7.0 but is now an input error (exit code 2), and nothing is deleted. Specify an explicit UTC offset when needed.
 - Dependency updates may also change resolved time boundaries and keep/delete results. After upgrading, review every item with `--dry-run` and without `--summary`. The MSRV remains Rust 1.88.
+- The locked `serde_json` and `rustix` dependencies include fixes for reported security advisories.
 
 ### Upgrading from v0.6.0 to v0.7.0
 
