@@ -710,6 +710,30 @@ fn timezone_errors_and_ambiguous_local_times_fail_safely() {
 }
 
 #[test]
+fn posix_timezone_fold_across_new_year_never_deletes() {
+    let temp = assert_fs::TempDir::new().unwrap();
+    temp.child("file.txt").write_str("data").unwrap();
+    let output = Command::cargo_bin("remove-except")
+        .unwrap()
+        .current_dir(temp.path())
+        .env("TZ", "EST1EDT,M10.1.0,0/0")
+        .args([
+            "--force",
+            "--format",
+            "json",
+            "--modified-since",
+            "2021-12-31T23:30:00",
+        ])
+        .assert()
+        .code(2)
+        .get_output()
+        .clone();
+    assert!(output.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("ambiguous"));
+    temp.child("file.txt").assert("data");
+}
+
+#[test]
 fn local_days_follow_daylight_saving_transitions() {
     let temp = assert_fs::TempDir::new().unwrap();
     for (since, before, expected_since, expected_before) in [
