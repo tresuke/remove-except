@@ -28,9 +28,9 @@
 
 ### ビルド済みバイナリー
 
-`v0.7.0` の [GitHub Release](https://github.com/tresuke/remove-except/releases/tag/v0.7.0) では、Windows x64／Linux x64向けのビルド済みバイナリーを提供しています。以前の `v0.2.4` リリースはソースコードのみを提供します。
+`v0.7.2` の [GitHub Release](https://github.com/tresuke/remove-except/releases/tag/v0.7.2) では、Windows x64／Linux x64向けのビルド済みバイナリーを提供しています。以前の `v0.2.4` リリースはソースコードのみを提供します。
 
-`v0.7.2` の公開後は、そのGitHub ReleaseのAssetsからWindows x64／Linux x64向けアーカイブとチェックサムを取得できます。公開状況は[リリース一覧](https://github.com/tresuke/remove-except/releases)で確認してください。
+`v0.7.2` では、一部の曖昧な日時境界を仕様どおり拒否するようになり、セキュリティアドバイザリーのある依存を更新しています。[バージョンと互換性](#バージョンと互換性)を参照し、更新後は全項目をdry-runで確認してください。
 
 `v0.7.0` ではglobの文字クラスが `/` に一致しない仕様、ASCII POSIX文字クラス、波括弧alternationの入れ子深度上限100を適用します。以前のglobパターンと保持・削除対象が変わる場合があるため、更新後は全項目をdry-runで確認してください。`v0.6.0` ではファイルサイズ条件、任意指定の削除安全ガード、Bash／PowerShell 用の静的な補完スクリプトを追加し、端末幅に応じたヘルプ表示にも対応しました。
 
@@ -38,22 +38,22 @@
 
 | 対象 | アーカイブ | SHA-256 ファイル |
 | --- | --- | --- |
-| Windows x64（MSVC） | `remove-except-v0.7.0-x86_64-pc-windows-msvc.zip` | `remove-except-v0.7.0-x86_64-pc-windows-msvc.zip.sha256` |
-| Linux x64（GNU） | `remove-except-v0.7.0-x86_64-unknown-linux-gnu.tar.gz` | `remove-except-v0.7.0-x86_64-unknown-linux-gnu.tar.gz.sha256` |
+| Windows x64（MSVC） | `remove-except-v0.7.2-x86_64-pc-windows-msvc.zip` | `remove-except-v0.7.2-x86_64-pc-windows-msvc.zip.sha256` |
+| Linux x64（GNU） | `remove-except-v0.7.2-x86_64-unknown-linux-gnu.tar.gz` | `remove-except-v0.7.2-x86_64-unknown-linux-gnu.tar.gz.sha256` |
 
 Linux版は Ubuntu 22.04 内でビルドし、glibc 2.35 以降が必要です。サポートする Linux 環境は Ubuntu であり、glibc の条件だけで他のディストリビューションとの互換性を保証するものではありません。macOS、ARM64、musl 向けバイナリーは含みません。ビルド済みバイナリーの利用に Rust toolchain は不要です。
 
 展開・実行前に、アーカイブの SHA-256 を確認してください。Windows では `Get-FileHash` のハッシュとチェックサムファイルの先頭の値を、大文字と小文字を区別せず比較します。一致しない場合は先へ進まないでください。
 
 ```powershell
-Get-FileHash .\remove-except-v0.7.0-x86_64-pc-windows-msvc.zip -Algorithm SHA256
-Get-Content .\remove-except-v0.7.0-x86_64-pc-windows-msvc.zip.sha256
+Get-FileHash .\remove-except-v0.7.2-x86_64-pc-windows-msvc.zip -Algorithm SHA256
+Get-Content .\remove-except-v0.7.2-x86_64-pc-windows-msvc.zip.sha256
 ```
 
 Ubuntu ではアーカイブとチェックサムを同じディレクトリーに置き、次を実行します。
 
 ```sh
-sha256sum --check remove-except-v0.7.0-x86_64-unknown-linux-gnu.tar.gz.sha256
+sha256sum --check remove-except-v0.7.2-x86_64-unknown-linux-gnu.tar.gz.sha256
 ```
 
 GitHub Actions のビルド来歴証明も GitHub CLI で確認してください。`<archive-path>` は取得したアーカイブのパスに置き換えます。
@@ -67,26 +67,24 @@ gh attestation verify <archive-path> --repo tresuke/remove-except --signer-workf
 検証後、アーカイブを展開します。
 
 ```powershell
-Expand-Archive -LiteralPath .\remove-except-v0.7.0-x86_64-pc-windows-msvc.zip -DestinationPath .\remove-except-v0.7.0
+Expand-Archive -LiteralPath .\remove-except-v0.7.2-x86_64-pc-windows-msvc.zip -DestinationPath .\remove-except-v0.7.2
 ```
 
 ```sh
-tar -xzf remove-except-v0.7.0-x86_64-unknown-linux-gnu.tar.gz
+tar -xzf remove-except-v0.7.2-x86_64-unknown-linux-gnu.tar.gz
 ```
 
 各アーカイブには、対象名を含むディレクトリー内に `remove-except.exe`（Windows）または `remove-except`（Ubuntu）、両 README、両プロジェクトライセンスが入っています。実行ファイルがあるディレクトリーを `PATH` に追加し、`remove-except --version` で確認してください。
 
 ### ソースからのインストール
 
-Rust 1.88 以降を用意し、公開済みの `v0.7.0` タグを指定してインストールします。
-
-`v0.7.2` タグの公開後は、下のコマンドの `v0.7.0` を `v0.7.2` に変更できます。
+Rust 1.88 以降を用意し、公開済みの `v0.7.2` タグを指定してインストールします。
 
 ```sh
-cargo install --git https://github.com/tresuke/remove-except --tag v0.7.0 --locked
+cargo install --git https://github.com/tresuke/remove-except --tag v0.7.2 --locked
 ```
 
-既定ブランチの最新ソースからインストールする場合は、タグを省略します。公開済みの `v0.7.0` にない変更が含まれる場合があります。
+既定ブランチの最新ソースからインストールする場合は、タグを省略します。公開済みの `v0.7.2` にない変更が含まれる場合があります。
 
 ```sh
 cargo install --git https://github.com/tresuke/remove-except --locked
@@ -96,12 +94,10 @@ cargo install --git https://github.com/tresuke/remove-except --locked
 
 ### crates.io からのインストール
 
-crates.io では `remove-except 0.7.0` が公開されています。Rust 1.88 以降を用意し、次のコマンドでインストールします。[remove-except のページ](https://crates.io/crates/remove-except)で公開版の詳細を確認できます。
-
-`0.7.2` がcrates.ioに公開された後は、下のコマンドのバージョンを `0.7.2` に変更できます。
+crates.io では `remove-except 0.7.2` が公開されています。Rust 1.88 以降を用意し、次のコマンドでインストールします。[remove-except のページ](https://crates.io/crates/remove-except)で公開版の詳細を確認できます。
 
 ```sh
-cargo install remove-except --version 0.7.0 --locked
+cargo install remove-except --version 0.7.2 --locked
 ```
 
 ## クイックスタート
@@ -134,7 +130,7 @@ remove-except --root work --dry-run keep.txt '**/*.md'
 
 ## オプション一覧
 
-このREADMEはリポジトリー内のソースを説明します。公開済みの `v0.7.0` タグにはその版の動作が含まれますが、その後の既定ブランチの変更は異なる場合があります。開発ビルドも公開ビルドと同じ `--version` を表示する場合があります。利用中のビルドで使えるオプションは `remove-except --help` で確認してください。ヘルプは機能の有無を示しますが、実行ファイルの出所を証明するものではありません。`v0.7.0` タグの正確な動作は[その版のREADME](https://github.com/tresuke/remove-except/blob/v0.7.0/README.ja.md)を参照してください。
+このREADMEはリポジトリー内のソースを説明します。公開済みの `v0.7.2` タグにはその版の動作が含まれますが、その後の既定ブランチの変更は異なる場合があります。開発ビルドも公開ビルドと同じ `--version` を表示する場合があります。利用中のビルドで使えるオプションは `remove-except --help` で確認してください。ヘルプは機能の有無を示しますが、実行ファイルの出所を証明するものではありません。`v0.7.2` タグの正確な動作は[その版のREADME](https://github.com/tresuke/remove-except/blob/v0.7.2/README.ja.md)を参照してください。
 
 | オプション | 説明 |
 | --- | --- |

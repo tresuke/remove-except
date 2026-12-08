@@ -28,9 +28,9 @@ Choose the method that fits your setup:
 
 ### Prebuilt Binaries
 
-The `v0.7.0` [GitHub Release](https://github.com/tresuke/remove-except/releases/tag/v0.7.0) provides prebuilt binaries for Windows x64 and Linux x64. The older `v0.2.4` release provides source code only.
+The `v0.7.2` [GitHub Release](https://github.com/tresuke/remove-except/releases/tag/v0.7.2) provides prebuilt binaries for Windows x64 and Linux x64. The older `v0.2.4` release provides source code only.
 
-After `v0.7.2` is published, its GitHub Release will provide Windows x64 and Linux x64 archives and checksums. Check the [releases page](https://github.com/tresuke/remove-except/releases) for availability.
+Version `v0.7.2` restores rejection of certain ambiguous time boundaries and updates dependencies with security advisories. See [Versioning and Compatibility](#versioning-and-compatibility) and review a full dry run after upgrading.
 
 Version `v0.7.0` changes glob character classes so they cannot match `/`, adds ASCII POSIX character classes, and limits nested brace alternations to 100 levels. Existing patterns may keep different items and therefore change deletion targets; review a full dry run after upgrading. Version `v0.6.0` added file-size conditions, opt-in deletion safety guards, and static Bash and PowerShell completions. It also improved terminal-width-aware help.
 
@@ -38,22 +38,22 @@ Download the archives and checksums from the GitHub Release **Assets**:
 
 | Platform | Archive | SHA-256 file |
 | --- | --- | --- |
-| Windows x64 (MSVC) | `remove-except-v0.7.0-x86_64-pc-windows-msvc.zip` | `remove-except-v0.7.0-x86_64-pc-windows-msvc.zip.sha256` |
-| Linux x64 (GNU) | `remove-except-v0.7.0-x86_64-unknown-linux-gnu.tar.gz` | `remove-except-v0.7.0-x86_64-unknown-linux-gnu.tar.gz.sha256` |
+| Windows x64 (MSVC) | `remove-except-v0.7.2-x86_64-pc-windows-msvc.zip` | `remove-except-v0.7.2-x86_64-pc-windows-msvc.zip.sha256` |
+| Linux x64 (GNU) | `remove-except-v0.7.2-x86_64-unknown-linux-gnu.tar.gz` | `remove-except-v0.7.2-x86_64-unknown-linux-gnu.tar.gz.sha256` |
 
 The Linux binary is built in Ubuntu 22.04 and requires glibc 2.35 or later. Ubuntu is the supported Linux platform; the glibc requirement alone does not guarantee compatibility with other distributions. macOS, ARM64, and musl binaries are not included. Prebuilt binaries do not require a Rust toolchain.
 
 Before extracting or running the binary, verify the archive's SHA-256. On Windows, compare the hash from `Get-FileHash` with the first field in the checksum file (case-insensitive); do not continue if they differ:
 
 ```powershell
-Get-FileHash .\remove-except-v0.7.0-x86_64-pc-windows-msvc.zip -Algorithm SHA256
-Get-Content .\remove-except-v0.7.0-x86_64-pc-windows-msvc.zip.sha256
+Get-FileHash .\remove-except-v0.7.2-x86_64-pc-windows-msvc.zip -Algorithm SHA256
+Get-Content .\remove-except-v0.7.2-x86_64-pc-windows-msvc.zip.sha256
 ```
 
 On Ubuntu, place the archive and checksum in the same directory and run:
 
 ```sh
-sha256sum --check remove-except-v0.7.0-x86_64-unknown-linux-gnu.tar.gz.sha256
+sha256sum --check remove-except-v0.7.2-x86_64-unknown-linux-gnu.tar.gz.sha256
 ```
 
 Also verify the archive's GitHub Actions build provenance with GitHub CLI, replacing `<archive-path>` with the downloaded archive's path:
@@ -67,26 +67,24 @@ The attestation is registered with GitHub, not supplied as a separate Release as
 After verification, extract the archive:
 
 ```powershell
-Expand-Archive -LiteralPath .\remove-except-v0.7.0-x86_64-pc-windows-msvc.zip -DestinationPath .\remove-except-v0.7.0
+Expand-Archive -LiteralPath .\remove-except-v0.7.2-x86_64-pc-windows-msvc.zip -DestinationPath .\remove-except-v0.7.2
 ```
 
 ```sh
-tar -xzf remove-except-v0.7.0-x86_64-unknown-linux-gnu.tar.gz
+tar -xzf remove-except-v0.7.2-x86_64-unknown-linux-gnu.tar.gz
 ```
 
 Each archive contains a platform-named directory with `remove-except.exe` (Windows) or `remove-except` (Ubuntu), both READMEs, and both project licenses. Add the directory containing the executable to `PATH`, then check `remove-except --version`.
 
 ### Install from Source
 
-Install Rust 1.88 or later, then install from the published `v0.7.0` tag:
-
-After the `v0.7.2` tag is published, replace `v0.7.0` with `v0.7.2` in the command below.
+Install Rust 1.88 or later, then install from the published `v0.7.2` tag:
 
 ```sh
-cargo install --git https://github.com/tresuke/remove-except --tag v0.7.0 --locked
+cargo install --git https://github.com/tresuke/remove-except --tag v0.7.2 --locked
 ```
 
-To install the latest default-branch source, omit the tag. It may include changes not present in the published `v0.7.0` release:
+To install the latest default-branch source, omit the tag. It may include changes not present in the published `v0.7.2` release:
 
 ```sh
 cargo install --git https://github.com/tresuke/remove-except --locked
@@ -96,12 +94,10 @@ You can also clone the repository and install from its top-level directory with 
 
 ### Install from crates.io
 
-Version `0.7.0` is published on crates.io. Install Rust 1.88 or later and run:
-
-After `0.7.2` is published on crates.io, replace the version in the command below with `0.7.2`.
+Version `0.7.2` is published on crates.io. Install Rust 1.88 or later and run:
 
 ```sh
-cargo install remove-except --version 0.7.0 --locked
+cargo install remove-except --version 0.7.2 --locked
 ```
 
 See the [remove-except crates.io page](https://crates.io/crates/remove-except) for package details.
@@ -136,7 +132,7 @@ remove-except --root work --dry-run keep.txt '**/*.md'
 
 ## Options
 
-This README documents the source in this repository. The published `v0.7.0` tag contains that version's behavior; later default-branch changes may differ. A development build can report the same `--version` as a published build; use `remove-except --help` to check which options are available. Help confirms available features, not where the executable came from. For the exact behavior of the `v0.7.0` tag, see [that version's README](https://github.com/tresuke/remove-except/blob/v0.7.0/README.md).
+This README documents the source in this repository. The published `v0.7.2` tag contains that version's behavior; later default-branch changes may differ. A development build can report the same `--version` as a published build; use `remove-except --help` to check which options are available. Help confirms available features, not where the executable came from. For the exact behavior of the `v0.7.2` tag, see [that version's README](https://github.com/tresuke/remove-except/blob/v0.7.2/README.md).
 
 | Option | Description |
 | --- | --- |
