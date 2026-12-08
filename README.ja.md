@@ -30,6 +30,8 @@
 
 `v0.7.0` の [GitHub Release](https://github.com/tresuke/remove-except/releases/tag/v0.7.0) では、Windows x64／Linux x64向けのビルド済みバイナリーを提供しています。以前の `v0.2.4` リリースはソースコードのみを提供します。
 
+`v0.7.1` の公開後は、そのGitHub ReleaseのAssetsからWindows x64／Linux x64向けアーカイブとチェックサムを取得できます。公開状況は[リリース一覧](https://github.com/tresuke/remove-except/releases)で確認してください。
+
 `v0.7.0` ではglobの文字クラスが `/` に一致しない仕様、ASCII POSIX文字クラス、波括弧alternationの入れ子深度上限100を適用します。以前のglobパターンと保持・削除対象が変わる場合があるため、更新後は全項目をdry-runで確認してください。`v0.6.0` ではファイルサイズ条件、任意指定の削除安全ガード、Bash／PowerShell 用の静的な補完スクリプトを追加し、端末幅に応じたヘルプ表示にも対応しました。
 
 アーカイブとチェックサムは、GitHub Release の **Assets** から取得してください。
@@ -78,6 +80,8 @@ tar -xzf remove-except-v0.7.0-x86_64-unknown-linux-gnu.tar.gz
 
 Rust 1.88 以降を用意し、公開済みの `v0.7.0` タグを指定してインストールします。
 
+`v0.7.1` タグの公開後は、下のコマンドの `v0.7.0` を `v0.7.1` に変更できます。
+
 ```sh
 cargo install --git https://github.com/tresuke/remove-except --tag v0.7.0 --locked
 ```
@@ -93,6 +97,8 @@ cargo install --git https://github.com/tresuke/remove-except --locked
 ### crates.io からのインストール
 
 crates.io では `remove-except 0.7.0` が公開されています。Rust 1.88 以降を用意し、次のコマンドでインストールします。[remove-except のページ](https://crates.io/crates/remove-except)で公開版の詳細を確認できます。
+
+`0.7.1` がcrates.ioに公開された後は、下のコマンドのバージョンを `0.7.1` に変更できます。
 
 ```sh
 cargo install remove-except --version 0.7.0 --locked
@@ -128,7 +134,7 @@ remove-except --root work --dry-run keep.txt '**/*.md'
 
 ## オプション一覧
 
-このREADMEはリポジトリー内のソースを説明します。公開済みの `v0.7.0` タグにはこの版の動作が含まれますが、その後の既定ブランチの変更は異なる場合があります。開発ビルドも公開ビルドと同じ `--version` を表示する場合があります。利用中のビルドで使えるオプションは `remove-except --help` で確認してください。ヘルプは機能の有無を示しますが、実行ファイルの出所を証明するものではありません。`v0.7.0` タグの正確な動作は[その版のREADME](https://github.com/tresuke/remove-except/blob/v0.7.0/README.ja.md)を参照してください。
+このREADMEはリポジトリー内のソースを説明します。公開済みの `v0.7.0` タグにはその版の動作が含まれますが、その後の既定ブランチの変更は異なる場合があります。開発ビルドも公開ビルドと同じ `--version` を表示する場合があります。利用中のビルドで使えるオプションは `remove-except --help` で確認してください。ヘルプは機能の有無を示しますが、実行ファイルの出所を証明するものではありません。`v0.7.0` タグの正確な動作は[その版のREADME](https://github.com/tresuke/remove-except/blob/v0.7.0/README.ja.md)を参照してください。
 
 | オプション | 説明 |
 | --- | --- |
@@ -581,6 +587,11 @@ dry-runのガード違反そのものは終了コードを変えません。JSON
 削除中にエラーが起きた場合（終了コード1）、それ以前に削除済みの項目は元に戻りません。
 
 ## バージョンと互換性
+
+### v0.7.0 から v0.7.1 への更新
+
+- タイムゾーン処理の依存更新により、たとえば `TZ=EST1EDT,M10.1.0,0/0` で `2021-12-31T23:30:00` を日時境界に指定すると、v0.7.0では受理されていた曖昧な時刻が、仕様どおり入力エラー（終了コード2）となり、何も削除されません。必要に応じて明示的なUTCオフセットを指定してください。
+- 依存更新によって日時境界の解決結果や保持・削除対象が変わる可能性もあるため、更新後は `--summary` なしの `--dry-run` で全項目を確認してください。最低Rustバージョンは1.88のままです。
 
 ### v0.6.0 から v0.7.0 への更新
 
