@@ -270,6 +270,14 @@ After the next release, assess whether results and evidence are recorded for app
 
 ### Crate Distribution Validation
 
+To run the repository's tests against the actual packaged source without including tests in the distributed crate, run the following. It extracts the crate into a temporary directory and adds `tests/` and test-target declarations to the temporary manifest, leaving package contents unchanged. This example uses the stable toolchain:
+
+```sh
+bash tools/test-package-source.sh stable
+```
+
+This supplementary check does not replace the package inventory and publish dry run required before publication.
+
 When crates.io is in scope, run these checks from the clean commit intended for publication and inspect the file inventory, including the README:
 
 ```sh

@@ -270,6 +270,14 @@ GitHub のソース／バイナリー Release と crates.io は別々の配布�
 
 ### crate 配布の検証
 
+配布 crate にテストを含めずに、実際の package source にリポジトリーのテストを適用するには、次を実行します。一時ディレクトリーに crate を展開し、`tests/` と test target 定義を一時 manifest に追加するため、配布物の内容は変わりません。stable toolchain を指定した例です。
+
+```sh
+bash tools/test-package-source.sh stable
+```
+
+この検証は、公開前に必要な package inventory と publish dry-run の代替ではありません。
+
 crateを提供する場合は、公開に使うクリーンなcommitで次を実行し、READMEを含む収録ファイルを確認します。
 
 ```sh
