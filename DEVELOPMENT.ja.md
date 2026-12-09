@@ -6,7 +6,7 @@
 
 ## プロジェクト構成
 
-- `src/main.rs`: CLI 引数の解析、標準入力からのパターン読み込み、計画の表示（人向け・JSON）、確認、削除、終了コード。
+- `src/main.rs` と `src/cli/`: CLI 引数の解析、ヘルプ、標準入力からのパターン読み込み、計画の表示（人向け・JSON）、確認、削除、終了コード。バイナリー専用の補助モジュールは `src/cli/` にまとめています。
 - `src/lib.rs`: 公開 API の再エクスポートと、`build_plan` による走査・`RemovalPlan` 作成の調整。
 - `src/model.rs`: 公開計画型と読み取り用 getter。
 - `src/pattern.rs`、`src/path.rs`、`src/error.rs`: パターン照合、パスの検証と正規化、`ValidationError`。
@@ -28,7 +28,7 @@ cargo test
 cargo clippy --all-targets -- -D warnings
 ```
 
-CI ではテストと Clippy に `--locked` を指定します。可能であればローカルでも同じチェックを実行してください。Rust Doc または公開 API の文書を変更した場合は、次でドキュメント生成を確認します。
+CI ではテストと Clippy に `--locked` を指定します。CI と Docker runner は `cargo test --locked -- --nocapture` を使い、テスト内で早期終了した場合のメッセージを表示します。その場合もテストは ignored ではなく成功として数えられるため、検証がスキップされていないか出力を確認してください。可能であればローカルでも同じチェックを実行してください。Rust Doc または公開 API の文書を変更した場合は、次でドキュメント生成を確認します。
 
 ```sh
 cargo doc --no-deps
@@ -269,6 +269,14 @@ GitHub のソース／バイナリー Release と crates.io は別々の配布�
 - [ ] 配布先ごとの検証結果、手動操作、承認、関連URLをリリース準備PRに記録してから、リリース後作業を完了扱いにする。
 
 ### crate 配布の検証
+
+配布 crate にテストを含めずに、実際の package source にリポジトリーのテストを適用するには、次を実行します。一時ディレクトリーに crate を展開し、`tests/` と test target 定義を一時 manifest に追加するため、配布物の内容は変わりません。stable toolchain を指定した例です。
+
+```sh
+bash tools/test-package-source.sh stable
+```
+
+この検証は、公開前に必要な package inventory と publish dry-run の代替ではありません。
 
 crateを提供する場合は、公開に使うクリーンなcommitで次を実行し、READMEを含む収録ファイルを確認します。
 

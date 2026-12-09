@@ -6,7 +6,7 @@ This guide is the English translation of [DEVELOPMENT.ja.md](DEVELOPMENT.ja.md),
 
 ## Project Structure
 
-- `src/main.rs`: CLI argument parsing, stdin pattern input, plan display (human-readable and JSON), confirmation, deletion, and exit codes.
+- `src/main.rs` and `src/cli/`: CLI argument parsing, help, stdin pattern input, plan display (human-readable and JSON), confirmation, deletion, and exit codes. Binary-only helper modules are grouped under `src/cli/`.
 - `src/lib.rs`: Public API exports and coordination of scanning and `RemovalPlan` creation through `build_plan`.
 - `src/model.rs`: Public plan types and read-only getters.
 - `src/pattern.rs`, `src/path.rs`, and `src/error.rs`: Pattern matching, path validation and normalization, and `ValidationError`.
@@ -28,7 +28,7 @@ cargo test
 cargo clippy --all-targets -- -D warnings
 ```
 
-CI uses `--locked` for tests and Clippy. Also run these checks locally when practical. For Rust Doc or public API documentation changes, verify documentation generation:
+CI uses `--locked` for tests and Clippy. CI and the Docker runner use `cargo test --locked -- --nocapture` so messages from tests that return early are visible. Such tests still count as passed, not ignored; inspect the output for skipped checks. Also run these checks locally when practical. For Rust Doc or public API documentation changes, verify documentation generation:
 
 ```sh
 cargo doc --no-deps
@@ -269,6 +269,14 @@ After the next release, assess whether results and evidence are recorded for app
 - [ ] Record channel-specific validation, manual actions, approvals, and URLs in the release preparation PR before marking post-release work complete.
 
 ### Crate Distribution Validation
+
+To run the repository's tests against the actual packaged source without including tests in the distributed crate, run the following. It extracts the crate into a temporary directory and adds `tests/` and test-target declarations to the temporary manifest, leaving package contents unchanged. This example uses the stable toolchain:
+
+```sh
+bash tools/test-package-source.sh stable
+```
+
+This supplementary check does not replace the package inventory and publish dry run required before publication.
 
 When crates.io is in scope, run these checks from the clean commit intended for publication and inspect the file inventory, including the README:
 

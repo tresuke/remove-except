@@ -31,10 +31,15 @@ jobs:
         run: cargo fmt --check
 
       - name: Run tests
-        run: cargo test --locked
+        run: cargo test --locked -- --nocapture
 
       - name: Run Clippy
         run: cargo clippy --all-targets --locked -- -D warnings
+
+      - name: Test packaged source with repository tests
+        if: matrix.toolchain == 'stable'
+        shell: bash
+        run: bash tools/test-package-source.sh stable
 
       - name: Smoke-test Bash completion (Ubuntu Bash or Windows Git Bash)
         if: matrix.toolchain == 'stable'

@@ -43,8 +43,11 @@ run_checks() {
     cargo +"$toolchain" --version
 
     CARGO_TARGET_DIR="$target_dir" cargo +"$toolchain" fmt --check
-    CARGO_TARGET_DIR="$target_dir" cargo +"$toolchain" test --locked
+    CARGO_TARGET_DIR="$target_dir" cargo +"$toolchain" test --locked -- --nocapture
     CARGO_TARGET_DIR="$target_dir" cargo +"$toolchain" clippy --all-targets --locked -- -D warnings
+    if [[ "$toolchain" == stable ]]; then
+        CARGO_TARGET_DIR="$target_dir" bash tools/test-package-source.sh "$toolchain"
+    fi
 }
 
 run_checks 1.88.0

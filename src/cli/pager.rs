@@ -1,3 +1,4 @@
+#[path = "pager/terminal.rs"]
 mod terminal;
 
 use std::io::{self, Write};
