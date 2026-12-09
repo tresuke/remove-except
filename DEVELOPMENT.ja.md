@@ -28,7 +28,7 @@ cargo test
 cargo clippy --all-targets -- -D warnings
 ```
 
-CI ではテストと Clippy に `--locked` を指定します。可能であればローカルでも同じチェックを実行してください。Rust Doc または公開 API の文書を変更した場合は、次でドキュメント生成を確認します。
+CI ではテストと Clippy に `--locked` を指定します。CI と Docker runner は `cargo test --locked -- --nocapture` を使い、テスト内で早期終了した場合のメッセージを表示します。その場合もテストは ignored ではなく成功として数えられるため、検証がスキップされていないか出力を確認してください。可能であればローカルでも同じチェックを実行してください。Rust Doc または公開 API の文書を変更した場合は、次でドキュメント生成を確認します。
 
 ```sh
 cargo doc --no-deps

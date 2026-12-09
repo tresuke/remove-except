@@ -43,7 +43,7 @@ run_checks() {
     cargo +"$toolchain" --version
 
     CARGO_TARGET_DIR="$target_dir" cargo +"$toolchain" fmt --check
-    CARGO_TARGET_DIR="$target_dir" cargo +"$toolchain" test --locked
+    CARGO_TARGET_DIR="$target_dir" cargo +"$toolchain" test --locked -- --nocapture
     CARGO_TARGET_DIR="$target_dir" cargo +"$toolchain" clippy --all-targets --locked -- -D warnings
 }
 

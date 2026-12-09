@@ -28,7 +28,7 @@ cargo test
 cargo clippy --all-targets -- -D warnings
 ```
 
-CI uses `--locked` for tests and Clippy. Also run these checks locally when practical. For Rust Doc or public API documentation changes, verify documentation generation:
+CI uses `--locked` for tests and Clippy. CI and the Docker runner use `cargo test --locked -- --nocapture` so messages from tests that return early are visible. Such tests still count as passed, not ignored; inspect the output for skipped checks. Also run these checks locally when practical. For Rust Doc or public API documentation changes, verify documentation generation:
 
 ```sh
 cargo doc --no-deps
