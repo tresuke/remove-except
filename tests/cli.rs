@@ -14,6 +14,8 @@ mod pager;
 mod patterns;
 #[path = "cli/root.rs"]
 mod root;
+#[path = "cli/safety.rs"]
+mod safety;
 #[path = "cli/selection.rs"]
 mod selection;
 #[path = "cli/stdin.rs"]
