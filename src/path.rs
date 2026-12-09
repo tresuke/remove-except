@@ -105,7 +105,7 @@ pub(super) fn display_path(path: &Path) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{display_path, path_matches_prefix, paths_equal};
+    use super::{display_path, is_filesystem_root, path_matches_prefix, paths_equal};
     use std::path::Path;
 
     #[test]
@@ -138,5 +138,26 @@ mod tests {
         assert!(path_matches_prefix("Keep", "Keep"));
         assert!(paths_equal("K", "k"));
         assert!(!paths_equal("ß", "SS"));
+    }
+
+    #[test]
+    // Verify filesystem roots are identified correctly on Unix and Windows.
+    fn identifies_filesystem_root_paths() {
+        assert!(is_filesystem_root(Path::new("/")));
+
+        #[cfg(windows)]
+        {
+            assert!(is_filesystem_root(Path::new("C:\\")));
+            assert!(is_filesystem_root(Path::new("\\\\server\\share\\")));
+            assert!(!is_filesystem_root(Path::new("C:\\folder")));
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn identifies_windows_drive_relative_paths() {
+        assert!(super::is_drive_relative_path("C:folder"));
+        assert!(!super::is_drive_relative_path("C:\\folder"));
+        assert!(!super::is_drive_relative_path("\\\\server\\share\\folder"));
     }
 }

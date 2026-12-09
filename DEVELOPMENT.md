@@ -6,7 +6,7 @@ This guide is the English translation of [DEVELOPMENT.ja.md](DEVELOPMENT.ja.md),
 
 ## Project Structure
 
-- `src/main.rs`: CLI argument parsing, stdin pattern input, plan display (human-readable and JSON), confirmation, deletion, and exit codes.
+- `src/main.rs` and `src/cli/`: CLI argument parsing, help, stdin pattern input, plan display (human-readable and JSON), confirmation, deletion, and exit codes. Binary-only helper modules are grouped under `src/cli/`.
 - `src/lib.rs`: Public API exports and coordination of scanning and `RemovalPlan` creation through `build_plan`.
 - `src/model.rs`: Public plan types and read-only getters.
 - `src/pattern.rs`, `src/path.rs`, and `src/error.rs`: Pattern matching, path validation and normalization, and `ValidationError`.

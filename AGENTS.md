@@ -62,7 +62,7 @@
 ## Code and Tests
 
 - `src/lib.rs` re-exports the public API and coordinates plan creation. `src/model.rs` defines plan types, `src/pattern.rs` handles pattern matching, `src/path.rs` handles path validation and normalization, and `src/error.rs` defines `ValidationError`. `src/main.rs` parses CLI arguments and handles stdin pattern input, human and JSON output, confirmation, execution, and exit codes. Preserve these responsibilities.
-- `src/pager.rs` and `src/pager/terminal.rs` are binary-only helpers for viewer layout/navigation and OS terminal I/O, respectively. Keep the public library API and deletion decisions independent of the viewer.
+- `src/cli/pager.rs` and `src/cli/pager/terminal.rs` are binary-only helpers for viewer layout/navigation and OS terminal I/O, respectively. Keep the public library API and deletion decisions independent of the viewer.
 - Document the public library API with Rust Doc comments. Use `//!` for module overviews and `///` for public types, fields, and functions. Explain behavior, return-value meaning, safety constraints, and error conditions at an appropriate level of detail. Do not comment on every self-explanatory operation.
 - In `RemovalPlan`, `keep_items` contains kept items and their ancestors, `delete_items` contains all deletion targets, and `delete_roots` contains the top-level items passed to actual deletion. Preserve these distinctions in display or API changes, and keep both READMEs and Rust Doc in sync.
 - `--root` selects the processing root and defaults to the startup current directory. Resolve relative roots from the startup directory. Reject filesystem roots and Windows drive-relative paths, and never include the selected root itself in the removal plan.

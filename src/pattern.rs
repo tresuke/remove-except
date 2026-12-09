@@ -409,6 +409,12 @@ mod tests {
     }
 
     #[test]
+    fn rejects_windows_drive_relative_pattern() {
+        let error = normalize_pattern("C:/root", "C:folder").unwrap_err();
+        assert!(error.to_string().contains("Drive-relative pattern"));
+    }
+
+    #[test]
     fn windows_glob_uses_unicode_simple_case_folding() {
         let umlaut = compile_windows_glob("ä.txt");
         assert!(umlaut.is_match("Ä.txt".as_bytes()));

@@ -6,7 +6,7 @@
 
 ## プロジェクト構成
 
-- `src/main.rs`: CLI 引数の解析、標準入力からのパターン読み込み、計画の表示（人向け・JSON）、確認、削除、終了コード。
+- `src/main.rs` と `src/cli/`: CLI 引数の解析、ヘルプ、標準入力からのパターン読み込み、計画の表示（人向け・JSON）、確認、削除、終了コード。バイナリー専用の補助モジュールは `src/cli/` にまとめています。
 - `src/lib.rs`: 公開 API の再エクスポートと、`build_plan` による走査・`RemovalPlan` 作成の調整。
 - `src/model.rs`: 公開計画型と読み取り用 getter。
 - `src/pattern.rs`、`src/path.rs`、`src/error.rs`: パターン照合、パスの検証と正規化、`ValidationError`。
