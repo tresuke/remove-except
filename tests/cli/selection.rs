@@ -508,6 +508,41 @@ fn timezone_errors_and_ambiguous_local_times_fail_safely() {
 }
 
 #[test]
+fn posix_timezone_boundary_uses_correct_offset_across_rule_year() {
+    use std::time::{Duration, SystemTime};
+
+    let temp = assert_fs::TempDir::new().unwrap();
+    let file = temp.child("file.txt");
+    file.write_str("data").unwrap();
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(file.path())
+        .unwrap()
+        .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(788_945_400))
+        .unwrap();
+    let output = Command::cargo_bin("remove-except")
+        .unwrap()
+        .current_dir(temp.path())
+        .env("TZ", "STD9DST8,0/-2,1/1")
+        .args([
+            "--dry-run",
+            "--format",
+            "json",
+            "--modified-since",
+            "1994-12-31T23:00",
+        ])
+        .assert()
+        .success()
+        .get_output()
+        .clone();
+    let plan = parse_json_stdout(&output);
+    assert_eq!(plan["selection"]["modified_since"], "1995-01-01T07:00:00Z");
+    assert_eq!(relative_paths(&plan, "keep_items"), ["file.txt"]);
+    assert!(relative_paths(&plan, "delete_items").is_empty());
+    file.assert("data");
+}
+
+#[test]
 fn posix_timezone_fold_across_new_year_never_deletes() {
     let temp = assert_fs::TempDir::new().unwrap();
     temp.child("file.txt").write_str("data").unwrap();
