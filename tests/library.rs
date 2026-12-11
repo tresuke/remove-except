@@ -616,6 +616,34 @@ fn directory_prefix_keeps_its_contents() {
 }
 
 #[test]
+fn plans_tree_deeper_than_walkdir_two_default_open_limit() {
+    const DEPTH: usize = 24;
+
+    let temp = assert_fs::TempDir::new().unwrap();
+    let components: Vec<_> = (0..DEPTH).map(|level| format!("level-{level}")).collect();
+    let relative_file = format!("{}/keep.txt", components.join("/"));
+    let mut directory = temp.path().to_path_buf();
+    for component in &components {
+        directory.push(component);
+        std::fs::create_dir(&directory).unwrap();
+    }
+    std::fs::write(directory.join("keep.txt"), "keep").unwrap();
+    temp.child("remove.txt").write_str("remove").unwrap();
+
+    let plan = build_plan(temp.path(), std::slice::from_ref(&relative_file)).unwrap();
+
+    assert_eq!(plan.direct_match_count(), 1);
+    assert_eq!(plan.keep_items().len(), DEPTH + 1);
+    assert!(
+        plan.keep_items()
+            .iter()
+            .any(|item| item.relative_path() == relative_file)
+    );
+    assert_eq!(plan.delete_items().len(), 1);
+    assert_eq!(plan.delete_items()[0].relative_path(), "remove.txt");
+}
+
+#[test]
 // Verify `*` matches one level and `**` matches paths at multiple levels.
 fn globstar_matches_nested_paths_while_star_matches_one_level() {
     let temp = assert_fs::TempDir::new().unwrap();
