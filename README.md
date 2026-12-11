@@ -582,6 +582,10 @@ If an error occurs during deletion (exit code 1), items already deleted are not 
 
 ## Versioning and Compatibility
 
+### Unreleased changes since v0.7.2
+
+- A time-zone dependency update corrects some POSIX rule-year boundary conversions. For example, with `TZ=STD9DST8,0/-2,1/1`, `1994-12-31T23:00` resolves to `1995-01-01T07:00:00Z` instead of `08:00:00Z`. This can change keep/delete results for modification-time filters. Review every item with `--dry-run` and without `--summary` before deleting.
+
 ### Upgrading from v0.7.0 to v0.7.2
 
 - A time-zone dependency update restores rejection of ambiguous boundaries. For example, with `TZ=EST1EDT,M10.1.0,0/0`, the boundary `2021-12-31T23:30:00` was accepted in v0.7.0 but is now an input error (exit code 2), and nothing is deleted. Specify an explicit UTC offset when needed.
