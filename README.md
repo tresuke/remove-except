@@ -583,9 +583,14 @@ If an error occurs during deletion (exit code 1), the error report gives complet
 
 ## Versioning and Compatibility
 
-### Unreleased changes since v0.7.2
+### Upgrading from v0.7.2 to v0.8.0
 
 - A time-zone dependency update corrects some POSIX rule-year boundary conversions. For example, with `TZ=STD9DST8,0/-2,1/1`, `1994-12-31T23:00` resolves to `1995-01-01T07:00:00Z` instead of `08:00:00Z`. This can change keep/delete results for modification-time filters. Review every item with `--dry-run` and without `--summary` before deleting.
+- Directory traversal now uses walkdir 3.1, which uses parent-directory handles for relative operations to better withstand renames and replacements during traversal. This does not make traversal a filesystem snapshot. Open directory handles are used in proportion to nesting depth; if the operating system's per-process resource limit is reached, planning fails before preview or deletion (exit code 1). The dependency's C-compiler build step is DragonFly-only; supported Windows/Ubuntu builds and release targets have no new C-compiler requirement.
+- Human-readable CLI output now renders bidirectional controls in paths visibly, for example `a\u{202e}b`. The original path and deletion targets are unchanged, and JSON retains the original path.
+- If deletion fails, stderr reports completed, failed, and not-started top-level deletion-operation counts and the failed target. A failed recursive directory removal may already have removed some descendants; the report does not count descendants or imply rollback.
+- The `serde`, `serde_core`, and `serde_derive` dependencies were updated to `1.0.230`. The plan-freshness documentation now clarifies that recursive deletion may include items added after planning beneath a deletion-target directory in `delete_roots`.
+- These human-output and stderr changes do not change JSON contents or schema, or exit codes. Confirmation input, the public library API, and the Rust 1.88 MSRV are unchanged.
 
 ### Upgrading from v0.7.0 to v0.7.2
 
