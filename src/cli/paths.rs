@@ -71,11 +71,23 @@ pub(super) fn escape_control_characters(text: &str) -> String {
     for character in text.chars() {
         if character.is_control() {
             escaped.extend(character.escape_debug());
+        } else if is_bidi_control(character) {
+            escaped.extend(character.escape_unicode());
         } else {
             escaped.push(character);
         }
     }
     escaped
+}
+
+fn is_bidi_control(character: char) -> bool {
+    matches!(
+        character,
+        '\u{061c}'
+            | '\u{200e}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2066}'..='\u{2069}'
+    )
 }
 
 #[cfg(windows)]
@@ -96,6 +108,22 @@ mod tests {
             super::escape_control_characters("bad\n\u{1b}[31mname.txt"),
             r"bad\n\u{1b}[31mname.txt"
         );
+    }
+
+    #[test]
+    fn escapes_bidirectional_controls_with_one_backslash() {
+        assert_eq!(
+            super::escape_control_characters(
+                "\u{061c}\u{200e}\u{200f}\u{202a}\u{202b}\u{202c}\u{202d}\u{202e}\u{2066}\u{2067}\u{2068}\u{2069}"
+            ),
+            r"\u{61c}\u{200e}\u{200f}\u{202a}\u{202b}\u{202c}\u{202d}\u{202e}\u{2066}\u{2067}\u{2068}\u{2069}"
+        );
+    }
+
+    #[test]
+    fn keeps_joiners_combining_marks_and_variation_selectors() {
+        let text = "👩‍💻e\u{301}✈️";
+        assert_eq!(super::escape_control_characters(text), text);
     }
 
     #[cfg(windows)]

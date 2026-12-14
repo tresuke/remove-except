@@ -381,7 +381,7 @@ PREVIEW ONLY  Nothing will be removed
 Root: S:\work\project
 ```
 
-For human-readable output, ordinary Windows drive and UNC paths omit the `\\?\` prefix. Paths that would become ambiguous in ordinary notation, such as components ending in a space or period, retain the extended form. Control characters in file names and the processing-directory path are rendered visibly. Display formatting does not change the internal path or deletion targets.
+For human-readable output, ordinary Windows drive and UNC paths omit the `\\?\` prefix. Paths that would become ambiguous in ordinary notation, such as components ending in a space or period, retain the extended form. Control characters and the Unicode bidirectional controls U+061C, U+200E–U+200F, U+202A–U+202E, and U+2066–U+2069 in file names or the processing-directory path are rendered visibly. A bidirectional control is shown with one literal backslash, for example `a\u{202e}b`; JSON continues to contain the original path value. Display formatting does not change the internal path or deletion targets.
 
 ### Layouts
 
