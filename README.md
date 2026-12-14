@@ -212,7 +212,7 @@ An item that does not match a pattern is not checked for metadata and is normall
 
 Metadata is read only when needed for matching regular files, and only once when both filters need it. Failure to obtain required metadata aborts planning before output or deletion. On Windows, if metadata needed for a time or size check has a reparse-point attribute, the command exits with code 1 before deletion, including in `--dry-run`; this also covers non-symlink reparse points. Excluding such an item from the patterns does not keep it, so review the deletion targets.
 
-A plan is not a filesystem snapshot and cannot prevent changes during or after traversal. See [modification-time bounds](#keeping-by-modification-time) and [file-size bounds](#keeping-by-file-size) for each condition's boundaries and input rules.
+A plan is not a filesystem snapshot and cannot prevent changes during or after traversal. It does not guarantee that the object acted on during deletion is identical to the object represented at preview time. Recursive removal may include entries added after plan creation beneath a deletion-target directory listed in `delete_roots`. Existing standard-library no-follow and race protections still apply, but they do not make the plan identity-bound. See [modification-time bounds](#keeping-by-modification-time) and [file-size bounds](#keeping-by-file-size) for each condition's boundaries and input rules.
 
 ### Keeping by Modification Time
 
