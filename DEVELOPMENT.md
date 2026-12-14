@@ -183,7 +183,7 @@ for item in plan.delete_roots() {
 
 `PlannedItem` exposes `path()`, `relative_path()`, and `item_type()`. Relative paths use `/` separators. `path()` returns an absolute path below the normalized root; on Windows it may include the standard library's `\\?\` extended-path prefix.
 
-The scan does not follow symbolic links. The CLI deletes `delete_roots` after plan creation. A deletion error does not restore items already removed.
+The scan does not follow symbolic links. The CLI deletes `delete_roots` after plan creation and stops on the first failure. When the failure report can be written, it gives completed, failed, and not-started top-level operation counts; a successful count means the removal call returned success, not that its effects are durable. A failed recursive directory removal may already have removed descendants, whose count is not reported. There is no rollback.
 
 `build_plan(root, patterns)` requires at least one pattern and does not accept time or size filters. Use `build_plan_with_options(root, patterns, options)` to apply modification-time or file-size bounds, including when no patterns are supplied. It requires at least one pattern or time/size bound. With an active time or size filter, only regular files matching every keep condition directly match. Without those filters, non-file items can also match patterns directly. The API may differ in published versions; check the API documentation for the version you use.
 

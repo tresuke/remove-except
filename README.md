@@ -212,7 +212,7 @@ An item that does not match a pattern is not checked for metadata and is normall
 
 Metadata is read only when needed for matching regular files, and only once when both filters need it. Failure to obtain required metadata aborts planning before output or deletion. On Windows, if metadata needed for a time or size check has a reparse-point attribute, the command exits with code 1 before deletion, including in `--dry-run`; this also covers non-symlink reparse points. Excluding such an item from the patterns does not keep it, so review the deletion targets.
 
-A plan is not a filesystem snapshot and cannot prevent changes during or after traversal. See [modification-time bounds](#keeping-by-modification-time) and [file-size bounds](#keeping-by-file-size) for each condition's boundaries and input rules.
+A plan is not a filesystem snapshot and cannot prevent changes during or after traversal. It does not guarantee that the object acted on during deletion is identical to the object represented at preview time. Recursive removal may include entries added after plan creation beneath a deletion-target directory listed in `delete_roots`. Existing standard-library no-follow and race protections still apply, but they do not make the plan identity-bound. See [modification-time bounds](#keeping-by-modification-time) and [file-size bounds](#keeping-by-file-size) for each condition's boundaries and input rules.
 
 ### Keeping by Modification Time
 
@@ -381,7 +381,7 @@ PREVIEW ONLY  Nothing will be removed
 Root: S:\work\project
 ```
 
-For human-readable output, ordinary Windows drive and UNC paths omit the `\\?\` prefix. Paths that would become ambiguous in ordinary notation, such as components ending in a space or period, retain the extended form. Control characters in file names and the processing-directory path are rendered visibly. Display formatting does not change the internal path or deletion targets.
+For human-readable output, ordinary Windows drive and UNC paths omit the `\\?\` prefix. Paths that would become ambiguous in ordinary notation, such as components ending in a space or period, retain the extended form. Control characters and the Unicode bidirectional controls U+061C, U+200E–U+200F, U+202A–U+202E, and U+2066–U+2069 in file names or the processing-directory path are rendered visibly. A bidirectional control is shown with one literal backslash, for example `a\u{202e}b`; JSON continues to contain the original path value. Display formatting does not change the internal path or deletion targets.
 
 ### Layouts
 
@@ -579,7 +579,7 @@ When reading JSON in PowerShell, also check that it is decoded as UTF-8. See “
 
 A dry-run guard violation does not itself change the exit code. JSON or successful human output exits `0`; viewer cancellation exits `3`, and viewer startup or terminal errors exit `1`.
 
-If an error occurs during deletion (exit code 1), items already deleted are not restored.
+If an error occurs during deletion (exit code 1), the error report gives completed, failed, and not-started top-level deletion-operation counts when the report can be written. These count `delete_roots` operations whose removal call returned successfully, the operation that failed, and later operations that were not attempted. They do not count descendants. A failed recursive directory removal may already have removed some descendants; the tool does not roll back earlier work or claim a descendant count.
 
 ## Versioning and Compatibility
 
