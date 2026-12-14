@@ -508,3 +508,51 @@ fn short_dry_run_option_previews_without_deleting_items() {
     assert!(String::from_utf8_lossy(&output).contains("remove.txt"));
     temp.child("remove.txt").assert("remove");
 }
+#[test]
+fn preview_escapes_bidirectional_controls_in_tree_and_flat_paths() {
+    let temp = assert_fs::TempDir::new().unwrap();
+    let root = temp.path().join("root\u{202e}");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("keep.txt"), "keep").unwrap();
+    let path = "a\u{202e}b.txt";
+    std::fs::write(root.join(path), "remove").unwrap();
+
+    for layout in [None, Some("flat")] {
+        let mut command = Command::cargo_bin("remove-except").unwrap();
+        command
+            .current_dir(&root)
+            .args(["--dry-run", "--pager", "never"]);
+        if let Some(layout) = layout {
+            command.args(["--layout", layout]);
+        }
+        let output = command
+            .arg("keep.txt")
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone();
+        let output = String::from_utf8_lossy(&output);
+
+        assert!(output.contains(r"a\u{202e}b.txt"));
+        assert!(!output.contains('\u{202e}'));
+        assert_eq!(std::fs::read_to_string(root.join(path)).unwrap(), "remove");
+    }
+
+    let output = Command::cargo_bin("remove-except")
+        .unwrap()
+        .current_dir(&root)
+        .args(["--pager", "never", "keep.txt"])
+        .write_stdin("n\n")
+        .assert()
+        .code(3)
+        .get_output()
+        .clone();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stdout.contains(r"a\u{202e}b.txt"));
+    assert!(stderr.contains(r"root\u{202e}"));
+    assert!(!stdout.contains('\u{202e}'));
+    assert!(!stderr.contains('\u{202e}'));
+    assert_eq!(std::fs::read_to_string(root.join(path)).unwrap(), "remove");
+}
