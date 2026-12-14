@@ -197,3 +197,33 @@ fn json_rejects_display_options() {
             .code(2);
     }
 }
+
+#[test]
+fn json_preserves_bidi_path_scalar_as_original_path_data() {
+    let temp = assert_fs::TempDir::new().unwrap();
+    let relative_path = "a\u{202e}b.txt";
+    temp.child(relative_path).write_str("keep").unwrap();
+    temp.child("remove.txt").write_str("remove").unwrap();
+
+    let output = Command::cargo_bin("remove-except")
+        .unwrap()
+        .current_dir(temp.path())
+        .args(["--dry-run", "--format", "json"])
+        .arg(relative_path)
+        .assert()
+        .success()
+        .get_output()
+        .clone();
+
+    let plan = parse_json_stdout(&output);
+    assert_eq!(plan["schema_version"], 2);
+    assert!(
+        plan["keep_items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["relative_path"].as_str() == Some(relative_path))
+    );
+    temp.child(relative_path).assert("keep");
+    temp.child("remove.txt").assert("remove");
+}
