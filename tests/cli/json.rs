@@ -161,8 +161,7 @@ fn json_reports_symlink_items() {
     #[cfg(windows)]
     let link_result = std::os::windows::fs::symlink_file(&target, &link);
 
-    if link_result.is_err() {
-        eprintln!("Skipping JSON symlink test because symlink creation is unavailable");
+    if !support::symlink_fixture_available(link_result, "JSON symlink test") {
         return;
     }
 

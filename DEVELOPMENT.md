@@ -28,7 +28,16 @@ cargo test
 cargo clippy --all-targets -- -D warnings
 ```
 
-CI uses `--locked` for tests and Clippy. CI and the Docker runner use `cargo test --locked -- --nocapture` so messages from tests that return early are visible. Such tests still count as passed, not ignored; inspect the output for skipped checks. Also run these checks locally when practical. For Rust Doc or public API documentation changes, verify documentation generation:
+CI uses `--locked` for tests and Clippy. CI and the Docker runner use `cargo test --locked -- --nocapture` so messages from tests that return early are visible. CI and the Windows and Ubuntu tests in the release preparation workflow set `REMOVE_EXCEPT_REQUIRE_SYMLINK_TESTS=1` and fail if a required symbolic-link fixture cannot be created. By default, some local tests return early and count as passed when link creation is unavailable, so inspect their output. Tests that already require link creation still fail locally. Set the same environment variable to enforce the CI requirement locally. Also run these checks locally when practical. For Rust Doc or public API documentation changes, verify documentation generation:
+
+| Check | GitHub Actions | Local |
+| --- | --- | --- |
+| Rust unit, CLI/library integration, and documentation tests | Windows/Ubuntu × Rust 1.88.0/stable; Ubuntu includes PTY tests | Windows native and Ubuntu 26.04 Docker; Docker runs both toolchains and includes Ubuntu PTY tests |
+| Repository tests against packaged source | Windows/Ubuntu × Rust 1.88.0/stable | Docker runs both toolchains; can also be run separately on Windows |
+| Completion smoke tests | stable on Ubuntu Bash and Windows Git Bash/PowerShell 5.1/PowerShell 7 | Run in each shell as needed |
+| Windows real console | Viewer-to-confirmation transition is not covered | Verify separately with a real Windows console |
+
+CI's `ubuntu-latest` is not necessarily the same release as Ubuntu 26.04 in Docker. Creating symbolic links on Windows may require Developer Mode or administrator privileges.
 
 ```sh
 cargo doc --no-deps
@@ -46,7 +55,7 @@ If Docker is not on `PATH`, pass its executable path:
 .\tools\Test-Rust-Docker.ps1 -DockerPath 'C:\path\to\docker.exe'
 ```
 
-The connected Docker Engine must run Linux containers and expose the Windows repository drive inside the engine as `/mnt/<drive>/...`. For engines using a different mount mapping, pass the repository root's absolute Linux path with `-DockerSourcePath`. The runner builds an Ubuntu 26.04 image and runs formatting, tests, and Clippy separately with Rust 1.88.0 and stable. It mounts the repository read-only, excludes local-only files, and copies the source into a fixed temporary Linux directory. Cargo build output is kept in the `remove-except-cargo-target` volume, with separate directories per toolchain; the Windows `target` directory is not used. The Cargo registry cache is kept in the separate `remove-except-cargo-registry` volume. Remove the target cache with `docker volume rm remove-except-cargo-target`; remove the registry cache with `docker volume rm remove-except-cargo-registry`.
+The connected Docker Engine must run Linux containers and expose the Windows repository drive inside the engine as `/mnt/<drive>/...`. For engines using a different mount mapping, pass the repository root's absolute Linux path with `-DockerSourcePath`. The runner builds an Ubuntu 26.04 image and runs formatting, tests, Clippy, and packaged-source tests separately with Rust 1.88.0 and stable. It mounts the repository read-only, excludes local-only files, and copies the source into a fixed temporary Linux directory. Cargo build output is kept in the `remove-except-cargo-target` volume, with separate directories per toolchain; the Windows `target` directory is not used. The Cargo registry cache is kept in the separate `remove-except-cargo-registry` volume. Remove the target cache with `docker volume rm remove-except-cargo-target`; remove the registry cache with `docker volume rm remove-except-cargo-registry`.
 
 The target volume remains on the Docker Engine after `docker run --rm` exits and may contain source-derived build artifacts and debug information. Remove it with the command above when it is no longer needed. The target cache is shared on that Docker Engine, so run this runner sequentially, not concurrently. Docker Ubuntu checks complement, rather than replace, Windows-native checks. Changes to Windows console confirmation still require separate verification on Windows.
 

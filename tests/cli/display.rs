@@ -302,8 +302,7 @@ fn flat_type_sort_places_symlinks_after_files() {
     #[cfg(windows)]
     let link_result = std::os::windows::fs::symlink_file(&target, &link);
 
-    if link_result.is_err() {
-        eprintln!("Skipping flat symlink sort test because symlink creation is unavailable");
+    if !support::symlink_fixture_available(link_result, "flat symlink sort test") {
         return;
     }
 

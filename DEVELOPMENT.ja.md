@@ -28,7 +28,16 @@ cargo test
 cargo clippy --all-targets -- -D warnings
 ```
 
-CI ではテストと Clippy に `--locked` を指定します。CI と Docker runner は `cargo test --locked -- --nocapture` を使い、テスト内で早期終了した場合のメッセージを表示します。その場合もテストは ignored ではなく成功として数えられるため、検証がスキップされていないか出力を確認してください。可能であればローカルでも同じチェックを実行してください。Rust Doc または公開 API の文書を変更した場合は、次でドキュメント生成を確認します。
+CI ではテストと Clippy に `--locked` を指定します。CI と Docker runner は `cargo test --locked -- --nocapture` を使い、テスト内で早期終了した場合のメッセージを表示します。CI とリリース準備 workflow の Windows／Ubuntu テストは `REMOVE_EXCEPT_REQUIRE_SYMLINK_TESTS=1` を設定し、シンボリックリンク作成が必要なテストを実行できない場合は失敗します。既定のローカル実行では一部のテストは作成できない場合に早期終了して成功扱いとなるため、出力を確認してください。もともと作成が必須のテストはローカルでも失敗します。同じ環境変数を設定するとローカルでも CI と同じ必須化ができます。可能であればローカルでも同じチェックを実行してください。Rust Doc または公開 API の文書を変更した場合は、次でドキュメント生成を確認します。
+
+| 検証 | GitHub Actions | ローカル |
+| --- | --- | --- |
+| Rust 単体・CLI／ライブラリー統合・ドキュメントテスト | Windows／Ubuntu × Rust 1.88.0／stable。Ubuntu は PTY テストを含む | Windows ネイティブと Ubuntu 26.04 Docker。Docker は両 toolchain、Ubuntu PTY を含む |
+| 配布ソースにリポジトリーのテストを適用 | Windows／Ubuntu × Rust 1.88.0／stable | Docker は両 toolchain。Windows でも個別実行可能 |
+| 補完スモークテスト | stable の Ubuntu Bash、Windows Git Bash／PowerShell 5.1／PowerShell 7 | 必要に応じて各シェルで実行 |
+| Windows 実コンソール | ビューアーから確認への遷移は未検証 | Windows の実コンソールで別途検証 |
+
+CI の `ubuntu-latest` と Docker の Ubuntu 26.04 は同じバージョンとは限りません。シンボリックリンクの作成には、Windows では Developer Mode または管理者権限が必要な場合があります。
 
 ```sh
 cargo doc --no-deps
@@ -46,7 +55,7 @@ Docker CLI が `PATH` にない場合は、実行ファイルのパスを指定�
 .\tools\Test-Rust-Docker.ps1 -DockerPath 'C:\path\to\docker.exe'
 ```
 
-接続先の Docker Engine は Linux コンテナーを実行でき、Windows の処理対象ドライブをコンテナー側から `/mnt/<drive>/...` として参照できる必要があります。別の mount 表記を使う Engine では `-DockerSourcePath <absolute-linux-path>` で repository root の見え方を指定できます。runner は Ubuntu 26.04 イメージをビルドし、Rust 1.88.0 と stable のそれぞれで fmt、テスト、Clippy を実行します。リポジトリーは読み取り専用でマウントされ、個人用ファイルなどを除外して固定パスの一時 Linux ディレクトリーへコピーします。Cargo のビルド出力は `remove-except-cargo-target` volume にtoolchain別に保持され、Windows 側の `target` は使いません。Cargo registry cache は別の `remove-except-cargo-registry` volume に保持されます。target cacheを削除する場合は `docker volume rm remove-except-cargo-target`、registry cacheを削除する場合は `docker volume rm remove-except-cargo-registry` を実行してください。
+接続先の Docker Engine は Linux コンテナーを実行でき、Windows の処理対象ドライブをコンテナー側から `/mnt/<drive>/...` として参照できる必要があります。別の mount 表記を使う Engine では `-DockerSourcePath <absolute-linux-path>` で repository root の見え方を指定できます。runner は Ubuntu 26.04 イメージをビルドし、Rust 1.88.0 と stable のそれぞれで fmt、テスト、Clippy、配布ソースのテストを実行します。リポジトリーは読み取り専用でマウントされ、個人用ファイルなどを除外して固定パスの一時 Linux ディレクトリーへコピーします。Cargo のビルド出力は `remove-except-cargo-target` volume にtoolchain別に保持され、Windows 側の `target` は使いません。Cargo registry cache は別の `remove-except-cargo-registry` volume に保持されます。target cacheを削除する場合は `docker volume rm remove-except-cargo-target`、registry cacheを削除する場合は `docker volume rm remove-except-cargo-registry` を実行してください。
 
 target volume はDocker Engine側に残り、`docker run --rm` では削除されません。ソース由来のビルド成果物やdebug情報が残るため、不要になったら上記コマンドで削除してください。target cacheは同じDocker Engine上で共有されるため、このrunnerは同時実行せず順番に実行してください。このUbuntu検証はWindowsネイティブのチェックを置き換えません。Windowsコンソールの確認入力を変更した場合は、Windowsで別途確認してください。
 
