@@ -30,6 +30,25 @@ cargo clippy --all-targets -- -D warnings
 
 CI uses `--locked` for tests and Clippy. CI and the Docker runner use `cargo test --locked -- --nocapture` so messages from tests that return early are visible. CI and the Windows and Ubuntu tests in the release preparation workflow set `REMOVE_EXCEPT_REQUIRE_SYMLINK_TESTS=1` and fail if a required symbolic-link fixture cannot be created. By default, some local tests return early and count as passed when link creation is unavailable, so inspect their output. Tests that already require link creation still fail locally. Set the same environment variable to enforce the CI requirement locally. Also run these checks locally when practical. For Rust Doc or public API documentation changes, verify documentation generation:
 
+### Windows Real-Console Viewer Acceptance
+
+Ubuntu PTY tests and ordinary Windows process tests do not verify the Windows Console viewer-to-confirmation transition. For each manual case, use `--pager always`, confirm the viewer has actually started before sending input, and record the Windows version/build, terminal host and shell, console dimensions, input route, operation, expected and observed result, exit code, fixture state, console input-mode restoration, and one status: **pass**, **fail**, **not run**, **unreproducible**, or **indeterminate**. A failure before viewer startup is not evidence about post-start errors or terminal restoration.
+
+Use a fresh temporary fixture for every case with one kept item and one known deletion target:
+
+| Case | Input route and operation | Expected result and exit code | Fixture and terminal state | Observed status |
+| --- | --- | --- | --- | --- |
+| Confirm | Positional pattern; viewer and confirmation from `CONIN$`; press `c`, then enter `yes` after the prompt. | Delete only the planned target; exit 0. | Kept item remains, target is absent, console input mode is restored. | Record pass/fail/not run/unreproducible/indeterminate. |
+| Piped patterns | Pipe patterns to `--patterns-from-stdin`; viewer and confirmation from `CONIN$`; press `c`, then `n`. | Confirmation comes from the controlling console; exit 3. | Both items remain; console input mode is restored. | Record pass/fail/not run/unreproducible/indeterminate. |
+| Queued input | Queue `c` and `yes` before cleanup flush; enter `n` only after the prompt appears. | When pre-flush arrival is established, queued `yes` is discarded and `n` cancels; exit 3. | Both items remain; console input mode is restored. | If pre-flush arrival is unconfirmed, record observations and mark indeterminate. |
+| `q` cancellation | Run separately through `CONIN$`. | Cancel without confirmation; exit 3. | Target remains; console input mode is restored. | Record pass/fail/not run/unreproducible/indeterminate. |
+| Escape cancellation | Run separately through `CONIN$`. | Cancel without confirmation; exit 3. | Target remains; console input mode is restored. | Record pass/fail/not run/unreproducible/indeterminate. |
+| Ctrl+C cancellation | Run separately through `CONIN$`. | Cancel without confirmation; exit 3. | Target remains; console input mode is restored. | Record pass/fail/not run/unreproducible/indeterminate. |
+| Navigation and resize | Repeat navigation, resize/reflow, then press `c` and enter `n`. | Viewer reflows and confirmation cancels; exit 3. | Both items remain; console input mode is restored. | Record pass/fail/not run/unreproducible/indeterminate. |
+| Post-start terminal error | After viewer startup is confirmed, shrink the console below supported viewer dimensions. | Terminal error without deletion; exit 1. | Target remains; verify console input-mode restoration. | If dimensions cannot be reached, record not run or unreproducible. |
+
+The input-disposal boundary is the cleanup flush of keys already pending on the dedicated controlling-terminal queue. Do not type concurrently across that boundary. If the manual procedure cannot establish that input arrived before the flush, record observations and mark strict queue-disposal verification **indeterminate**. If the console cannot be reduced to the required dimensions, mark the case **not run** or **unreproducible**; do not substitute a startup failure for a post-start error. Do not claim recovery from forced process termination.
+
 | Check | GitHub Actions | Local |
 | --- | --- | --- |
 | Rust unit, CLI/library integration, and documentation tests | Windows/Ubuntu × Rust 1.88.0/stable; Ubuntu includes PTY tests | Windows native and Ubuntu 26.04 Docker; Docker runs both toolchains and includes Ubuntu PTY tests |

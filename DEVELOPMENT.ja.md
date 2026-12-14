@@ -30,6 +30,25 @@ cargo clippy --all-targets -- -D warnings
 
 CI ではテストと Clippy に `--locked` を指定します。CI と Docker runner は `cargo test --locked -- --nocapture` を使い、テスト内で早期終了した場合のメッセージを表示します。CI とリリース準備 workflow の Windows／Ubuntu テストは `REMOVE_EXCEPT_REQUIRE_SYMLINK_TESTS=1` を設定し、シンボリックリンク作成が必要なテストを実行できない場合は失敗します。既定のローカル実行では一部のテストは作成できない場合に早期終了して成功扱いとなるため、出力を確認してください。もともと作成が必須のテストはローカルでも失敗します。同じ環境変数を設定するとローカルでも CI と同じ必須化ができます。可能であればローカルでも同じチェックを実行してください。Rust Doc または公開 API の文書を変更した場合は、次でドキュメント生成を確認します。
 
+### Windows 実コンソールのビューアー受け入れ確認
+
+Ubuntu PTY テストや通常の Windows プロセステストでは、Windows Console 上のビューアーから確認への遷移は検証できません。各手動ケースでは `--pager always` を使い、入力前にビューアーが実際に起動したことを確認してください。Windows のバージョン／ビルド、端末ホストとシェル、コンソール寸法、入力経路、操作、期待結果と観測結果、終了コード、fixture の状態、コンソール入力モードの復元状態、および **pass**・**fail**・**not run**・**unreproducible**・**indeterminate** のいずれかを記録します。ビューアー起動前の失敗は、起動後エラーや端末復元の証拠にしません。
+
+各ケースは、保持項目1件と既知の削除対象1件を含む新しい一時 fixture で実行します。
+
+| ケース | 入力経路と操作 | 期待結果と終了コード | fixture と端末状態 | 観測結果 |
+| --- | --- | --- | --- | --- |
+| 確認して実行 | 位置引数パターン。ビューアーと確認は `CONIN$`。`c` の後、プロンプトが出てから `yes` を入力します。 | 計画された削除対象だけを削除し、終了コード0。 | 保持項目が残り、削除対象はなくなり、コンソール入力モードが復元されます。 | pass／fail／not run／unreproducible／indeterminate を記録します。 |
+| パイプ入力パターン | `--patterns-from-stdin` にパターンをパイプし、ビューアーと確認は `CONIN$`。`c` の後に `n` を入力します。 | 確認は消費済みstdinではなく制御端末から読み、終了コード3。 | 両項目が残り、コンソール入力モードが復元されます。 | pass／fail／not run／unreproducible／indeterminate を記録します。 |
+| キュー済み入力の破棄 | cleanup flush より前に `c` と `yes` をキューへ送り、プロンプト表示後に `n` を入力します。 | flush 前の到着を確認できた場合、キュー済み `yes` は破棄され、`n` で中止。終了コード3。 | 両項目が残り、コンソール入力モードが復元されます。 | 到着時刻が不明なら観測のみを記録し、indeterminate とします。 |
+| `q` による中止 | `CONIN$` 経由で単独に実行します。 | 確認せず中止し、終了コード3。 | 削除対象が残り、コンソール入力モードが復元されます。 | pass／fail／not run／unreproducible／indeterminate を記録します。 |
+| Escape による中止 | `CONIN$` 経由で単独に実行します。 | 確認せず中止し、終了コード3。 | 削除対象が残り、コンソール入力モードが復元されます。 | pass／fail／not run／unreproducible／indeterminate を記録します。 |
+| Ctrl+C による中止 | `CONIN$` 経由で単独に実行します。 | 確認せず中止し、終了コード3。 | 削除対象が残り、コンソール入力モードが復元されます。 | pass／fail／not run／unreproducible／indeterminate を記録します。 |
+| 移動とリサイズ | 移動を繰り返し、リサイズ／再折り返しを行ってから `c` と `n` を入力します。 | ビューアーが再配置され、確認は中止。終了コード3。 | 両項目が残り、コンソール入力モードが復元されます。 | pass／fail／not run／unreproducible／indeterminate を記録します。 |
+| 起動後の端末エラー | ビューアー起動を確認した後、コンソールを対応寸法より小さくします。 | 削除せず端末エラー、終了コード1。 | 削除対象が残り、入力モード復元を確認します。 | 寸法にできない場合は not run または unreproducible とします。 |
+
+入力破棄の境界は、専用の制御端末キューに既に到着している入力をcleanup時にflushする時点です。その境界をまたいで同時に入力しないでください。手動操作でflush前の到着を確認できない場合は、観測内容だけを記録し、厳密なキュー破棄の結果を **indeterminate** とします。必要な寸法までコンソールを縮小できない場合は **not run** または **unreproducible** とし、起動前の失敗を起動後エラーの代わりにしません。プロセスの強制終了後の復元は保証しません。
+
 | 検証 | GitHub Actions | ローカル |
 | --- | --- | --- |
 | Rust 単体・CLI／ライブラリー統合・ドキュメントテスト | Windows／Ubuntu × Rust 1.88.0／stable。Ubuntu は PTY テストを含む | Windows ネイティブと Ubuntu 26.04 Docker。Docker は両 toolchain、Ubuntu PTY を含む |
