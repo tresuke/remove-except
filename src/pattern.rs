@@ -301,6 +301,71 @@ mod unix_tests {
     }
 }
 
+#[cfg(all(test, any(windows, unix)))]
+mod converted_regex_tests {
+    use globset::GlobBuilder;
+    use regex_automata::meta::Regex;
+
+    #[cfg(unix)]
+    use super::unicode_glob_regex;
+    #[cfg(windows)]
+    use super::windows_glob_regex;
+
+    fn compile_converted_glob(pattern: &str) -> Regex {
+        let glob = GlobBuilder::new(pattern)
+            .literal_separator(true)
+            .build()
+            .unwrap();
+        #[cfg(unix)]
+        let regex = unicode_glob_regex(&glob).unwrap();
+        #[cfg(windows)]
+        let regex = windows_glob_regex(&glob).unwrap();
+        Regex::new(&regex).unwrap()
+    }
+
+    #[test]
+    fn converted_regex_matches_globset_for_selected_ascii_overlap() {
+        for (pattern, candidates) in [
+            ("*.txt", &["a.txt", "a1.txt", "nested/a.txt"][..]),
+            (
+                "a?.txt",
+                &["a1.txt", "a!.txt", "aab.txt", "nested/a1.txt"][..],
+            ),
+            (
+                "[a-c].txt",
+                &["a.txt", "b.txt", "d.txt", "nested/a.txt"][..],
+            ),
+            ("[!a].txt", &["a.txt", "b.txt", "!.txt", "nested/b.txt"][..]),
+            (
+                "dir/**/*.txt",
+                &[
+                    "dir/a.txt",
+                    "dir/nested/a.txt",
+                    "dir/nested/deep/a.txt",
+                    "other/a.txt",
+                ][..],
+            ),
+            ("{a,b}.txt", &["a.txt", "b.txt", "c.txt"][..]),
+            (r"\*.txt", &["*.txt", "a.txt"][..]),
+        ] {
+            let glob = GlobBuilder::new(pattern)
+                .literal_separator(true)
+                .build()
+                .unwrap();
+            let reference = glob.compile_matcher();
+            let converted = compile_converted_glob(pattern);
+
+            for candidate in candidates {
+                assert_eq!(
+                    converted.is_match(candidate.as_bytes()),
+                    reference.is_match(candidate),
+                    "{pattern:?} disagreed for ASCII path {candidate:?}"
+                );
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod normalization_tests {
     use super::normalize_pattern;
