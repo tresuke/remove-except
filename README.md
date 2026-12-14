@@ -31,9 +31,7 @@ Choose the method that fits your setup:
 
 Choose a published release from [GitHub Releases](https://github.com/tresuke/remove-except/releases) and check that prebuilt binaries are available for Windows x64 or Linux x64. The older `v0.2.4` release provides source code only.
 
-Version `v0.7.2` restores rejection of certain ambiguous time boundaries and updates dependencies with security advisories. See [Versioning and Compatibility](#versioning-and-compatibility) and review a full dry run after upgrading.
-
-Version `v0.7.0` changes glob character classes so they cannot match `/`, adds ASCII POSIX character classes, and limits nested brace alternations to 100 levels. Existing patterns may keep different items and therefore change deletion targets; review a full dry run after upgrading. Version `v0.6.0` added file-size conditions, opt-in deletion safety guards, and static Bash and PowerShell completions. It also improved terminal-width-aware help.
+Version `v0.7.2` restores rejection of certain ambiguous time boundaries and updates dependencies to address security advisories; `v0.7.0` changes glob character classes and related rules. Time boundaries and existing glob patterns may produce different keep/delete results. See [Versioning and Compatibility](#versioning-and-compatibility) and review every item with `--dry-run` and without `--summary` after upgrading.
 
 Download the archive for your platform and its matching checksum from the selected GitHub Release **Assets**. Replace `<TAG>` below with the selected published tag, including the leading `v`.
 
@@ -229,7 +227,7 @@ remove-except --dry-run --modified-since '2026-11-10T09:00+09:00' '**/*.log'
 
 The start is inclusive and the end exclusive; either bound can be omitted. If both are specified, the resolved start must be earlier than the resolved end. A date denotes local midnight. For an entire November 10 in Japan, use November 10 as the start and November 11 as the end.
 
-With a time condition, only regular files matching all active time and size bounds and any supplied pattern can directly match. Symlinks and empty directories cannot match directly and may be deletion targets. See the [shared time and size rules](#shared-time-and-size-rules) for pattern combination, ancestors, and metadata handling.
+With a time condition, only regular files can directly match; symlinks and empty directories may be deletion targets. See the [shared time and size rules](#shared-time-and-size-rules) for how patterns and time and size bounds combine, and for ancestors and metadata handling.
 
 Accepted inputs are `YYYY-MM-DD`, `YYYY-MM-DDTHH:MM`, or `YYYY-MM-DD HH:MM`. Date-times may add `:SS` and `Z` or `±HH:MM`; omitted seconds are zero. Offsets on dates, fractional seconds, leap seconds, 24:00, lowercase `t`/`z`, and `-00:00` are rejected. This is a restricted format inspired by RFC 3339. Resolved UTC instants must be at least `1601-01-01T00:00:00Z` and before `9999-01-01T00:00:00Z`.
 
@@ -246,7 +244,7 @@ remove-except --dry-run --size-at-least 1024 --size-below 1048576 '**/*.log'
 
 `--size-at-least` keeps files at or above the specified byte count; `--size-below` keeps files below it. Either bound may be used alone. When both are specified, `--size-at-least` must be less than `--size-below`. Values must contain only ASCII decimal digits within the `u64` range. Leading zeroes are allowed; signs, whitespace, and unit suffixes are not. File size means the logical length reported by filesystem metadata, not allocated disk space. `--size-below 0` is invalid because it describes an empty range. `--size-at-least 0` is valid and includes empty files.
 
-With a size condition, only regular files matching every size and time bound and any supplied pattern can directly match. Links and empty directories may become deletion targets. See the [shared time and size rules](#shared-time-and-size-rules) for pattern combination, ancestors, and metadata handling. Size bounds appear in human previews and the final confirmation recap.
+With a size condition, only regular files can directly match; links and empty directories may be deletion targets. See the [shared time and size rules](#shared-time-and-size-rules) for how patterns and time and size bounds combine, and for ancestors and metadata handling. Size bounds appear in human previews and the final confirmation recap.
 
 ## Patterns and Processing Rules
 
@@ -437,6 +435,12 @@ Enter and `y` never authorize deletion in the viewer. In a normal run with delet
 
 #### Display and Terminal Details
 
+`--pager always` opens even short listings and conflicts with JSON and `--force`. `--pager never` uses normal output. With the default auto mode, JSON and `--force` (including its combination with `--dry-run`) do not use the viewer.
+
+If stdout is not a TTY, the controlling terminal is unavailable, the terminal is unsupported, or the screen is too small, auto reports the reason to stderr and uses normal output. Always mode instead exits with code 1 without deleting anything. When a normal run reads its confirmation answer from stdin (not `--dry-run`, with deletion targets), redirected stdin without `--patterns-from-stdin` is treated the same way to avoid taking over confirmation input. Dry runs and runs without deletion targets read no confirmation answer, so they can use the viewer with redirected stdin when a supported output terminal and controlling terminal are available. Piped `--patterns-from-stdin` can use the viewer under the same conditions.
+
+Terminal I/O or restoration failures after starting the viewer stop before deletion with exit code 1 rather than silently continuing with normal output. The viewer does not change keep/delete decisions or deletion order. Search, folding, and interactive plan editing are not supported.
+
 Wrapping preserves grapheme clusters, including combining characters and ZWJ emoji, and measures complete display lines. Actual rendering may vary with the terminal and font. A single cluster wider than a row is also treated as insufficient screen space: before startup, auto explains the fallback to normal output and always exits with code 1; after startup, the viewer stops with code 1 without deleting anything.
 
 The position label shows `KEEP` when keep-section content is visible, `DELETE` when delete-section content is visible, `KEEP + DELETE` when both are visible, or `PLAN` for introductory information alone. Tab/Shift+Tab cycle through reachable section positions. When both sections have the same destination (for example, the whole plan fits on one screen), they do not scroll.
@@ -446,12 +450,6 @@ With color enabled, position labels use bold green for `KEEP`, bold red for `DEL
 On completion, pending viewer input is discarded and terminal state restored. If confirmation is needed, it is read afterward. Viewing, confirmation, and deletion use the same plan; this does not prevent other programs from changing files during review.
 
 Immediately before final confirmation, `Review before deletion:` uses stderr's terminal and color settings: a bold yellow heading, a bold `Root:` label, bold green `KEEP:`, and bold red `DELETE:`. No-match and summary-omission warnings are yellow with bold headings. Paths, counts, and ordinary explanations remain unstyled. Viewer colors use stdout's settings independently of the recap. When color is disabled or the respective stream is redirected, the same wording is shown without styling.
-
-`--pager always` opens even short listings and conflicts with JSON and `--force`. `--pager never` uses normal output. With the default auto mode, JSON and `--force` (including its combination with `--dry-run`) do not use the viewer.
-
-If stdout is not a TTY, the controlling terminal is unavailable, the terminal is unsupported, or the screen is too small, auto reports the reason to stderr and uses normal output. Always mode instead exits with code 1 without deleting anything. When a normal run reads its confirmation answer from stdin (not `--dry-run`, with deletion targets), redirected stdin without `--patterns-from-stdin` is treated the same way to avoid taking over confirmation input. Dry runs and runs without deletion targets read no confirmation answer, so they can use the viewer with redirected stdin when a supported output terminal and controlling terminal are available. Piped `--patterns-from-stdin` can use the viewer under the same conditions.
-
-Terminal I/O or restoration failures after starting the viewer stop before deletion with exit code 1 rather than silently continuing with normal output. The viewer does not change keep/delete decisions or deletion order. Search, folding, and interactive plan editing are not supported.
 
 ```sh
 remove-except --dry-run --pager always keep.txt
@@ -507,8 +505,6 @@ $OutputEncoding = $utf8
 
 With `--format json`, the pre-deletion plan is written to standard output as exactly one JSON object. It contains no status label, legend, colors, or warnings. Warnings, confirmation prompts, and messages such as `Aborted.` and `Removal complete.` are written to standard error.
 
-Version `v0.7.0` continues to use schema 2 and includes the guard settings, guard violations, and file-size bounds in `selection` added in `v0.6.0`. Published `v0.5.1` also uses schema 2 but does not include these fields; see [that version's JSON specification](https://github.com/tresuke/remove-except/blob/v0.5.1/README.md#json-output).
-
 ```json
 {
   "schema_version": 2,
@@ -558,6 +554,8 @@ Size bounds are JSON integers. JavaScript `Number` cannot represent every intege
 JSON does not use the viewer. Combining `--pager always` with JSON is invalid (exit code 2).
 
 Compatibility: schema 2 generalizes `direct_match_count` to all keep conditions. Consumers checking schema 1 must update. Fields may be added without changing `schema_version`; ignore unknown fields. JSON always includes `guards` and `guard_violations`, even when no guard is specified. See [Safety Guards](#safety-guards) for human-readable output and dry-run viewer outcomes.
+
+Version `v0.7.0` continues to use schema 2 and includes the guard settings, guard violations, and file-size bounds in `selection` added in `v0.6.0`. Published `v0.5.1` also uses schema 2 but does not include these fields; see [that version's JSON specification](https://github.com/tresuke/remove-except/blob/v0.5.1/README.md#json-output).
 
 Bash example (list deletion targets with jq):
 
