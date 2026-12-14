@@ -518,8 +518,14 @@ mod tests {
         let link_result = std::os::unix::fs::symlink("file.txt", &link);
         #[cfg(windows)]
         let link_result = std::os::windows::fs::symlink_file("file.txt", &link);
-        if link_result.is_err() {
-            eprintln!("Skipping tree symlink style test because symlink creation is unavailable");
+        if let Err(error) = link_result {
+            assert!(
+                std::env::var_os("REMOVE_EXCEPT_REQUIRE_SYMLINK_TESTS").is_none(),
+                "tree symlink style test: symbolic-link fixture is required: {error}"
+            );
+            eprintln!(
+                "Skipping tree symlink style test: symbolic-link fixture unavailable: {error}"
+            );
             return;
         }
         let plan = build_plan(temp.path(), &["kept-parent/keep.txt".to_owned()]).unwrap();

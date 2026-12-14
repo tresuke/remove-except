@@ -1,5 +1,19 @@
 use std::ffi::OsString;
 
+#[allow(dead_code)]
+pub fn symlink_fixture_available(result: std::io::Result<()>, case: &str) -> bool {
+    match result {
+        Ok(()) => true,
+        Err(error) if std::env::var_os("REMOVE_EXCEPT_REQUIRE_SYMLINK_TESTS").is_some() => {
+            panic!("{case}: symbolic-link fixture is required: {error}")
+        }
+        Err(error) => {
+            eprintln!("Skipping {case}: symbolic-link fixture unavailable: {error}");
+            false
+        }
+    }
+}
+
 pub fn non_unicode_name(byte: u8) -> OsString {
     #[cfg(unix)]
     {

@@ -12,6 +12,8 @@ jobs:
   rust:
     name: Rust (${{ matrix.os }}, ${{ matrix.toolchain }})
     runs-on: ${{ matrix.os }}
+    env:
+      REMOVE_EXCEPT_REQUIRE_SYMLINK_TESTS: '1'
     strategy:
       fail-fast: false
       matrix:
@@ -37,9 +39,8 @@ jobs:
         run: cargo clippy --all-targets --locked -- -D warnings
 
       - name: Test packaged source with repository tests
-        if: matrix.toolchain == 'stable'
         shell: bash
-        run: bash tools/test-package-source.sh stable
+        run: bash tools/test-package-source.sh "${{ matrix.toolchain }}"
 
       - name: Smoke-test Bash completion (Ubuntu Bash or Windows Git Bash)
         if: matrix.toolchain == 'stable'

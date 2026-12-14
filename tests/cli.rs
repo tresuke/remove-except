@@ -24,6 +24,38 @@ mod support;
 #[path = "cli/unicode_help.rs"]
 mod unicode_help;
 
+#[test]
+fn unavailable_symlink_fixture_is_fatal_only_when_required() {
+    const PROBE: &str = "REMOVE_EXCEPT_SYMLINK_FIXTURE_TEST_PROBE";
+    const REQUIRED: &str = "REMOVE_EXCEPT_REQUIRE_SYMLINK_TESTS";
+    if std::env::var_os(PROBE).is_some() {
+        let error = std::io::Error::new(std::io::ErrorKind::PermissionDenied, "fixture denied");
+        assert!(!support::symlink_fixture_available(Err(error), "probe"));
+        return;
+    }
+
+    for required in [false, true] {
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command
+            .args([
+                "--exact",
+                "unavailable_symlink_fixture_is_fatal_only_when_required",
+                "--nocapture",
+            ])
+            .env(PROBE, "1");
+        if required {
+            command.env(REQUIRED, "1");
+        } else {
+            command.env_remove(REQUIRED);
+        }
+        let output = command.output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.success(), !required, "{output:?}");
+        assert!(stderr.contains("fixture denied"), "{stderr}");
+        assert_eq!(stderr.contains("fixture is required"), required, "{stderr}");
+    }
+}
+
 #[cfg(unix)]
 #[path = "cli/pager_pty.rs"]
 mod pager_pty;

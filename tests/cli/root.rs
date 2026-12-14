@@ -229,8 +229,7 @@ fn root_symlink_processes_and_displays_its_canonical_target() {
     #[cfg(windows)]
     let link_result = std::os::windows::fs::symlink_dir(&target, &link);
 
-    if link_result.is_err() {
-        eprintln!("Skipping root symlink test because symlink creation is unavailable");
+    if !support::symlink_fixture_available(link_result, "root symlink test") {
         return;
     }
 
@@ -292,8 +291,10 @@ fn child_symlinks_are_not_traversed_or_removed_with_their_targets() {
     #[cfg(windows)]
     let file_link_result = std::os::windows::fs::symlink_file(&file_target, &file_link);
 
-    if directory_link_result.is_err() || file_link_result.is_err() {
-        eprintln!("Skipping child symlink test because symlink creation is unavailable");
+    if !support::symlink_fixture_available(
+        directory_link_result.and(file_link_result),
+        "child symlink test",
+    ) {
         return;
     }
 
@@ -324,6 +325,50 @@ fn child_symlinks_are_not_traversed_or_removed_with_their_targets() {
     temp.child("outside-file.txt").assert("file target");
 }
 
+#[test]
+fn deletion_guard_counts_symlink_without_touching_link_or_target() {
+    let temp = assert_fs::TempDir::new().unwrap();
+    temp.child("root/keep.txt").write_str("keep").unwrap();
+    temp.child("outside/nested.txt")
+        .write_str("outside")
+        .unwrap();
+    let root = temp.path().join("root");
+    let target = temp.path().join("outside");
+    let link = root.join("external");
+    #[cfg(unix)]
+    let result = std::os::unix::fs::symlink(&target, &link);
+    #[cfg(windows)]
+    let result = std::os::windows::fs::symlink_dir(&target, &link);
+    if !support::symlink_fixture_available(result, "guarded child symlink test") {
+        return;
+    }
+
+    let output = Command::cargo_bin("remove-except")
+        .unwrap()
+        .current_dir(temp.path())
+        .args([
+            "--root",
+            "root",
+            "--force",
+            "--max-delete-items",
+            "0",
+            "keep.txt",
+        ])
+        .assert()
+        .code(3)
+        .get_output()
+        .clone();
+    assert!(String::from_utf8_lossy(&output.stderr).contains("--max-delete-items"));
+    assert!(
+        std::fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    temp.child("root/keep.txt").assert("keep");
+    temp.child("outside/nested.txt").assert("outside");
+}
+
 #[cfg(windows)]
 #[test]
 fn dangling_directory_symlink_is_removed_without_following_its_target() {
@@ -332,10 +377,10 @@ fn dangling_directory_symlink_is_removed_without_following_its_target() {
     let target = temp.path().join("missing-target");
     let link = temp.path().join("root/dangling-directory-link");
 
-    if std::os::windows::fs::symlink_dir(&target, &link).is_err() {
-        eprintln!(
-            "Skipping dangling directory symlink test because symlink creation is unavailable"
-        );
+    if !support::symlink_fixture_available(
+        std::os::windows::fs::symlink_dir(&target, &link),
+        "dangling directory symlink test",
+    ) {
         return;
     }
 
