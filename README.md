@@ -579,7 +579,7 @@ When reading JSON in PowerShell, also check that it is decoded as UTF-8. See “
 
 A dry-run guard violation does not itself change the exit code. JSON or successful human output exits `0`; viewer cancellation exits `3`, and viewer startup or terminal errors exit `1`.
 
-If an error occurs during deletion (exit code 1), items already deleted are not restored.
+If an error occurs during deletion (exit code 1), the error report gives completed, failed, and not-started top-level deletion-operation counts when the report can be written. These count `delete_roots` operations whose removal call returned successfully, the operation that failed, and later operations that were not attempted. They do not count descendants. A failed recursive directory removal may already have removed some descendants; the tool does not roll back earlier work or claim a descendant count.
 
 ## Versioning and Compatibility
 
