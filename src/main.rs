@@ -839,7 +839,7 @@ mod tests {
 
     #[test]
     fn deletion_failure_reports_top_level_operation_counts_and_stops() {
-        for failing_index in [0, 1] {
+        for failing_index in [0, 1, 2] {
             let temp = assert_fs::TempDir::new().unwrap();
             temp.child("keep.txt").write_str("keep").unwrap();
             for name in ["a-remove.txt", "b-remove.txt", "c-remove.txt"] {
