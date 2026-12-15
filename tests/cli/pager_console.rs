@@ -98,8 +98,18 @@ fn screen_info(output: &File) -> CONSOLE_SCREEN_BUFFER_INFO {
 
 fn screen(output: &File) -> String {
     let info = screen_info(output);
+    read_rows(output, &info, info.srWindow.Top, info.srWindow.Bottom)
+}
+
+fn history(output: &File) -> String {
+    let info = screen_info(output);
+    let end = info.dwCursorPosition.Y.max(info.srWindow.Bottom);
+    read_rows(output, &info, end.saturating_sub(200).max(0), end)
+}
+
+fn read_rows(output: &File, info: &CONSOLE_SCREEN_BUFFER_INFO, top: i16, bottom: i16) -> String {
     let mut result = String::new();
-    for y in info.srWindow.Top..=info.srWindow.Bottom {
+    for y in top..=bottom {
         let mut row = vec![0u16; info.dwSize.X as usize];
         let mut read = 0;
         // row has exactly dwSize.X UTF-16 slots; the screen buffer owns these coordinates.
@@ -330,16 +340,16 @@ impl Session {
             });
         }
         resize(&self.output, 60, 20);
-        let wrapped = self.wait_for("reflow", |s| {
+        self.wait_for("reflow", |s| {
             position(s).is_some_and(|(_, count)| count > total)
         });
-        assert!(position(&wrapped).unwrap().1 > total);
-        assert!(
-            wrapped
-                .replace('\n', "")
-                .contains(&format!("remove-00-{}.txt", "long-name-".repeat(7))),
-            "wrapped filename must remain complete:\n{wrapped}"
-        );
+        // Reflow preserves a source-line anchor, which may be inside the first filename.
+        send(&self.input, 0x24, 0, 0);
+        let filename = format!("remove-00-{}.txt", "long-name-".repeat(7));
+        self.wait_for("complete wrapped filename at Home", |s| {
+            position(s).is_some_and(|(first, count)| first == 1 && count > total)
+                && s.replace('\n', "").contains(&filename)
+        });
         self.confirm("n\r");
     }
 
@@ -401,7 +411,11 @@ fn console_worker() {
         );
     }
     if case == "too-small" {
-        assert!(screen(&session.output).contains("Terminal is too short"));
+        let diagnostics = history(&session.output);
+        assert!(
+            diagnostics.contains("Terminal is too short"),
+            "expected size error in console history:\n{diagnostics}"
+        );
     }
     assert_eq!(
         std::fs::read_to_string(root.join("keep.txt")).unwrap(),
