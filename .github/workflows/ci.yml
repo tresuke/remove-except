@@ -9,6 +9,38 @@ permissions:
   contents: read
 
 jobs:
+  windows-console:
+    name: Windows Console trial (${{ matrix.toolchain }})
+    runs-on: windows-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        toolchain: [1.88.0, stable]
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: ${{ matrix.toolchain }}
+
+      - name: Repeat isolated console checks
+        shell: pwsh
+        env:
+          RUST_BACKTRACE: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          [Environment]::OSVersion.VersionString
+          rustc --version
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot determine Rust version' }
+          for ($attempt = 1; $attempt -le 3; $attempt++) {
+            Write-Host "Windows Console trial $attempt / 3"
+            cargo test --locked --test cli pager_console::real_console_acceptance -- --ignored --exact --nocapture
+            if ($LASTEXITCODE -ne 0) { throw "Console trial $attempt failed" }
+          }
+
   rust:
     name: Rust (${{ matrix.os }}, ${{ matrix.toolchain }})
     runs-on: ${{ matrix.os }}

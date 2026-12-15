@@ -51,16 +51,31 @@ Use a fresh temporary fixture for every case with one kept item and one known de
 
 The input-disposal boundary is the cleanup flush of keys already pending on the dedicated controlling-terminal queue. Do not type concurrently across that boundary. If the manual procedure cannot establish that input arrived before the flush, record observations and mark strict queue-disposal verification **indeterminate**. If the console cannot be reduced to the required dimensions, mark the case **not run** or **unreproducible**; do not substitute a startup failure for a post-start error. Do not claim recovery from forced process termination.
 
-#### Execution record
+#### Automated Console Checks
 
-As of 2026-12-14, the Windows real-console manual acceptance cases above have not been run. No pass/fail results are claimed.
+On Windows, run the opt-in integration check:
+
+```powershell
+cargo test --locked --test cli pager_console::real_console_acceptance -- --ignored --exact --nocapture
+```
+
+The test creates a separate hidden Windows Console for each case; it does not detach or inject input into the caller's console. It covers confirmation, piped patterns, `q`, Escape, Ctrl+C, navigation/reflow, and a post-start terminal-size error. It checks screen output, exit codes, fixture contents, and input-mode restoration. Navigation uses extra long-named files to check scrolling and lossless wrapping. Each worker waits for assignment to a kill-on-close Windows job before starting the CLI, so abnormal worker termination cannot leave the tested CLI running. The parent owns each temporary fixture.
+
+Ordinary `cargo test` reports the driver and its worker entry point as ignored; it does not run these console checks. Use the exact command above, not an unrestricted `--ignored` run. Missing console support, startup errors, timeouts, and failed assertions fail the explicit check rather than silently skipping it. The separate `Windows Console trial` CI jobs repeat it on Rust 1.88 and stable; they are not a claim that the checks are configured as required branch-protection gates.
+
+The strict queued-input case remains manual: ordinary key injection does not prove that `yes` arrived before cleanup flush. Hidden-console tests also do not replace interactive-host rendering and keyboard/IME checks in Windows Terminal or other terminal hosts.
+
+#### Manual Execution Record
+
+All eight manual cases passed before the v0.8.0 release on Windows build 26300. The queued-input case used a debug build paused at the viewer input boundary under a debugger, verified the pending `c`/`yes`/Enter records before resuming, then cancelled with a fresh `n`. This establishes the controlled debug-build case, not uncontrolled timing or release-build console acceptance.
 
 | Check | GitHub Actions | Local |
 | --- | --- | --- |
 | Rust unit, CLI/library integration, and documentation tests | Windows/Ubuntu × Rust 1.88.0/stable; Ubuntu includes PTY tests | Windows native and Ubuntu 26.04 Docker; Docker runs both toolchains and includes Ubuntu PTY tests |
 | Repository tests against packaged source | Windows/Ubuntu × Rust 1.88.0/stable | Docker runs both toolchains; can also be run separately on Windows |
 | Completion smoke tests | stable on Ubuntu Bash and Windows Git Bash/PowerShell 5.1/PowerShell 7 | Run in each shell as needed |
-| Windows real console | Viewer-to-confirmation transition is not covered | Verify separately with a real Windows console |
+| Windows Console automation | Separate opt-in trial jobs on Rust 1.88/stable; inspect the actual run results | Run the explicit console check above; seven cases, not strict queued-input disposal |
+| Interactive Windows terminal hosts | Not covered by hidden-console automation | Retain manual host/rendering checks and strict queued-input verification |
 
 CI's `ubuntu-latest` is not necessarily the same release as Ubuntu 26.04 in Docker. Creating symbolic links on Windows may require Developer Mode or administrator privileges.
 
