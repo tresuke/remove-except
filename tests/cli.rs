@@ -60,6 +60,10 @@ fn unavailable_symlink_fixture_is_fatal_only_when_required() {
 #[path = "cli/pager_pty.rs"]
 mod pager_pty;
 
+#[cfg(windows)]
+#[path = "cli/pager_console.rs"]
+mod pager_console;
+
 fn parse_json_stdout(output: &std::process::Output) -> serde_json::Value {
     serde_json::from_slice(&output.stdout).expect("stdout must contain exactly one JSON value")
 }
