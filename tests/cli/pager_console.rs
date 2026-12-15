@@ -7,21 +7,31 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use assert_fs::prelude::*;
+use windows_sys::Win32::Foundation::{
+    CompareObjectHandles, DUPLICATE_SAME_ACCESS, DuplicateHandle, WAIT_OBJECT_0, WAIT_TIMEOUT,
+};
+use windows_sys::Win32::Storage::FileSystem::{FILE_TYPE_PIPE, GetFileType, SYNCHRONIZE};
 use windows_sys::Win32::System::Console::{
     CONSOLE_SCREEN_BUFFER_INFO, COORD, ENABLE_ECHO_INPUT, ENABLE_LINE_INPUT,
-    ENABLE_PROCESSED_INPUT, GetConsoleMode, GetConsoleScreenBufferInfo, INPUT_RECORD, KEY_EVENT,
-    KEY_EVENT_RECORD, LEFT_CTRL_PRESSED, ReadConsoleOutputCharacterW, SHIFT_PRESSED, SMALL_RECT,
-    SetConsoleWindowInfo, WriteConsoleInputW,
+    ENABLE_PROCESSED_INPUT, GetConsoleMode, GetConsoleScreenBufferInfo, GetStdHandle, INPUT_RECORD,
+    KEY_EVENT, KEY_EVENT_RECORD, LEFT_CTRL_PRESSED, ReadConsoleOutputCharacterW, SHIFT_PRESSED,
+    SMALL_RECT, STD_OUTPUT_HANDLE, SetConsoleWindowInfo, WriteConsoleInputW,
 };
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
     SetInformationJobObject,
 };
+use windows_sys::Win32::System::Threading::{
+    GetCurrentProcess, GetExitCodeProcess, OpenProcess, PROCESS_DUP_HANDLE,
+    PROCESS_QUERY_LIMITED_INFORMATION, WaitForSingleObject,
+};
 
 const WORKER: &str = "REMOVE_EXCEPT_CONSOLE_WORKER_CASE";
 const ROOT: &str = "REMOVE_EXCEPT_CONSOLE_WORKER_ROOT";
 const WORKER_TEST: &str = "pager_console::console_worker";
+const DRIVER_TEST: &str = "pager_console::real_console_acceptance";
+const CRASH_CONTROL: &str = "REMOVE_EXCEPT_CONSOLE_CRASH_CONTROL";
 const DEADLINE: Duration = Duration::from_secs(20);
 
 fn job() -> OwnedHandle {
@@ -230,6 +240,57 @@ fn read_output(mut pipe: impl Read + Send + 'static) -> thread::JoinHandle<Strin
     })
 }
 
+fn join_output(
+    stdout: thread::JoinHandle<String>,
+    stderr: thread::JoinHandle<String>,
+) -> Result<(String, String), String> {
+    let stdout = stdout.join();
+    let stderr = stderr.join();
+    match (stdout, stderr) {
+        (Ok(stdout), Ok(stderr)) => Ok((stdout, stderr)),
+        (stdout, stderr) => {
+            let describe = |result: thread::Result<String>| match result {
+                Ok(text) => text,
+                Err(error) => {
+                    let reason = error
+                        .downcast_ref::<String>()
+                        .map(String::as_str)
+                        .or_else(|| error.downcast_ref::<&str>().copied())
+                        .unwrap_or("non-string panic");
+                    format!("diagnostic reader panicked: {reason}")
+                }
+            };
+            Err(format!(
+                "stdout:\n{}\nstderr:\n{}",
+                describe(stdout),
+                describe(stderr)
+            ))
+        }
+    }
+}
+
+#[test]
+fn diagnostic_reader_failure_preserves_other_output() {
+    for stdout_fails in [true, false] {
+        let invalid = || read_output(std::io::Cursor::new(vec![0xff]));
+        let valid = || read_output(std::io::Cursor::new(b"other diagnostic".to_vec()));
+        let (stdout, stderr) = if stdout_fails {
+            (invalid(), valid())
+        } else {
+            (valid(), invalid())
+        };
+        let error = join_output(stdout, stderr).expect_err("reader failure must fail the test");
+        let (stdout, stderr) = error.split_once("\nstderr:\n").unwrap();
+        let (failed, other) = if stdout_fails {
+            (stdout, stderr)
+        } else {
+            (stderr, stdout)
+        };
+        assert!(failed.contains("diagnostic reader panicked: read worker diagnostics"));
+        assert!(other.contains("other diagnostic"));
+    }
+}
+
 struct Session {
     process: Process,
     input: File,
@@ -386,11 +447,31 @@ fn console_worker() {
     std::io::stdin().read_exact(&mut ready).unwrap();
     assert_eq!(ready, [1]);
     let root = std::path::PathBuf::from(std::env::var_os(ROOT).unwrap());
-    let mut session = Session::start(&root, case == "piped");
+    let mut session = Session::start(&root, matches!(case.as_str(), "piped" | "piped-yes"));
     session.viewer();
+    if case == "abnormal" {
+        let control = std::path::PathBuf::from(std::env::var_os(CRASH_CONTROL).unwrap());
+        let stdout = unsafe { GetStdHandle(STD_OUTPUT_HANDLE) } as usize;
+        std::fs::write(
+            control.join("ready.tmp"),
+            format!("{} {} {stdout}", std::process::id(), session.process.0.id()),
+        )
+        .unwrap();
+        std::fs::rename(control.join("ready.tmp"), control.join("ready")).unwrap();
+        let deadline = Instant::now() + DEADLINE;
+        while !control.join("release").exists() {
+            assert!(
+                Instant::now() < deadline,
+                "supervisor did not release worker"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+        std::process::exit(97);
+    }
     match case.as_str() {
         "delete" => session.confirm("yes\r"),
         "piped" => session.confirm("n\r"),
+        "piped-yes" => session.confirm("yes\r"),
         "q" => text(&session.input, "q"),
         "escape" => send(&session.input, 27, 27, 0),
         "ctrl-c" => send(&session.input, 0x43, 3, LEFT_CTRL_PRESSED),
@@ -399,7 +480,7 @@ fn console_worker() {
         _ => panic!("unknown console case: {case}"),
     }
     let expected = match case.as_str() {
-        "delete" => 0,
+        "delete" | "piped-yes" => 0,
         "too-small" => 1,
         _ => 3,
     };
@@ -421,8 +502,10 @@ fn console_worker() {
         std::fs::read_to_string(root.join("keep.txt")).unwrap(),
         "keep"
     );
-    if case == "delete" {
-        assert!(!root.join("remove.txt").exists());
+    if matches!(case.as_str(), "delete" | "piped-yes") {
+        let error = std::fs::symlink_metadata(root.join("remove.txt"))
+            .expect_err("deletion target still exists");
+        assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
     } else {
         assert_eq!(
             std::fs::read_to_string(root.join("remove.txt")).unwrap(),
@@ -446,9 +529,18 @@ fn console_worker() {
 #[test]
 #[ignore = "opens isolated Windows consoles; run explicitly as documented"]
 fn real_console_acceptance() {
+    if let Some(control) = std::env::var_os(CRASH_CONTROL) {
+        let mut ready = [0];
+        std::io::stdin().read_exact(&mut ready).unwrap();
+        assert_eq!(ready, [1]);
+        let root = std::path::PathBuf::from(control).join("fixture");
+        run_case("abnormal", &root);
+        return;
+    }
     for case in [
         "delete",
         "piped",
+        "piped-yes",
         "q",
         "escape",
         "ctrl-c",
@@ -465,52 +557,272 @@ fn real_console_acceptance() {
                     .unwrap();
             }
         }
-        let job = job();
-        let child = Command::new(std::env::current_exe().unwrap())
-            .args(["--ignored", "--exact", WORKER_TEST, "--nocapture"])
-            .env(WORKER, case)
-            .env(ROOT, root.path())
-            .creation_flags(0x0800_0000) // CREATE_NO_WINDOW allocates an isolated, hidden console.
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .stdin(Stdio::piped())
-            .spawn()
-            .expect("create isolated console worker");
-        let mut process = Process(child);
-        // The worker is blocked on stdin and cannot create descendants until assigned.
-        assert_ne!(
-            unsafe { AssignProcessToJobObject(job.as_raw_handle(), process.0.as_raw_handle()) },
+        run_case(case, root.path());
+    }
+    abnormal_worker_cleanup();
+}
+
+fn run_case(case: &str, root: &std::path::Path) {
+    let job = job();
+    let child = Command::new(std::env::current_exe().unwrap())
+        .args(["--ignored", "--exact", WORKER_TEST, "--nocapture"])
+        .env(WORKER, case)
+        .env(ROOT, root)
+        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW allocates an isolated, hidden console.
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .stdin(Stdio::piped())
+        .spawn()
+        .expect("create isolated console worker");
+    let mut process = Process(child);
+    // The worker is blocked on stdin and cannot create descendants until assigned.
+    assert_ne!(
+        unsafe { AssignProcessToJobObject(job.as_raw_handle(), process.0.as_raw_handle()) },
+        0,
+        "AssignProcessToJobObject: {}",
+        std::io::Error::last_os_error()
+    );
+    process.0.stdin.take().unwrap().write_all(&[1]).unwrap();
+    let stdout = read_output(process.0.stdout.take().unwrap());
+    let stderr = read_output(process.0.stderr.take().unwrap());
+    let deadline = Instant::now() + DEADLINE * 4;
+    while process.0.try_wait().unwrap().is_none() {
+        if Instant::now() >= deadline {
+            process.0.kill().expect("terminate timed-out worker");
+            process.0.wait().expect("reap timed-out worker");
+            drop(job);
+            let diagnostics = match join_output(stdout, stderr) {
+                Ok((stdout, stderr)) => format!("stdout:\n{stdout}\nstderr:\n{stderr}"),
+                Err(diagnostics) => diagnostics,
+            };
+            panic!("console worker timed out: {case}\n{diagnostics}");
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    if case == "abnormal" {
+        let control = std::path::PathBuf::from(std::env::var_os(CRASH_CONTROL).unwrap());
+        std::fs::write(control.join("joining"), b"worker exited").unwrap();
+    }
+    drop(job);
+    let status = process.0.wait().unwrap();
+    let (stdout, stderr) = join_output(stdout, stderr).unwrap_or_else(|diagnostics| {
+        panic!(
+            "console case {case}; worker exit: {:?}:\n{diagnostics}",
+            status.code()
+        )
+    });
+    assert!(
+        status.success(),
+        "console case {case} failed; worker exit: {:?}:\n{stdout}\n{stderr}",
+        status.code()
+    );
+    assert!(
+        stdout.contains(&format!("worker case {case}: verified")),
+        "{stdout}"
+    );
+    eprintln!("Windows real-console case {case}: passed\n{stderr}");
+}
+
+fn open_process(id: u32) -> OwnedHandle {
+    let handle = unsafe {
+        OpenProcess(
+            PROCESS_DUP_HANDLE | PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE,
             0,
-            "AssignProcessToJobObject: {}",
-            std::io::Error::last_os_error()
-        );
-        process.0.stdin.take().unwrap().write_all(&[1]).unwrap();
-        let stdout = read_output(process.0.stdout.take().unwrap());
-        let stderr = read_output(process.0.stderr.take().unwrap());
-        let deadline = Instant::now() + DEADLINE * 4;
-        while process.0.try_wait().unwrap().is_none() {
-            if Instant::now() >= deadline {
-                process.0.kill().expect("terminate timed-out worker");
-                process.0.wait().expect("reap timed-out worker");
-                drop(job);
-                panic!(
-                    "console worker timed out: {case}\n{}\n{}",
-                    stdout.join().unwrap(),
-                    stderr.join().unwrap()
-                );
-            }
+            id,
+        )
+    };
+    assert!(
+        !handle.is_null(),
+        "OpenProcess({id}): {}",
+        std::io::Error::last_os_error()
+    );
+    unsafe { OwnedHandle::from_raw_handle(handle) }
+}
+
+fn duplicate_from(process: &OwnedHandle, handle: usize) -> OwnedHandle {
+    let mut copy = std::ptr::null_mut();
+    assert_ne!(
+        unsafe {
+            DuplicateHandle(
+                process.as_raw_handle(),
+                handle as _,
+                GetCurrentProcess(),
+                &mut copy,
+                0,
+                0,
+                DUPLICATE_SAME_ACCESS,
+            )
+        },
+        0,
+        "DuplicateHandle: {}",
+        std::io::Error::last_os_error()
+    );
+    unsafe { OwnedHandle::from_raw_handle(copy) }
+}
+
+fn abnormal_worker_cleanup() {
+    let control = assert_fs::TempDir::new().unwrap();
+    let root = control.child("fixture");
+    root.create_dir_all().unwrap();
+    root.child("keep.txt").write_str("keep").unwrap();
+    root.child("remove.txt").write_str("remove").unwrap();
+    let job = job();
+    let child = Command::new(std::env::current_exe().unwrap())
+        .args(["--ignored", "--exact", DRIVER_TEST, "--nocapture"])
+        .env(CRASH_CONTROL, control.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn supervised crash driver");
+    let mut driver = Process(child);
+    assert_ne!(
+        unsafe { AssignProcessToJobObject(job.as_raw_handle(), driver.0.as_raw_handle()) },
+        0,
+        "assign supervisor job: {}",
+        std::io::Error::last_os_error()
+    );
+    let stdout = read_output(driver.0.stdout.take().unwrap());
+    let stderr = read_output(driver.0.stderr.take().unwrap());
+    let mut cli_handle = None;
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        driver.0.stdin.take().unwrap().write_all(&[1]).unwrap();
+        let deadline = Instant::now() + DEADLINE * 2;
+        let ready = control.path().join("ready");
+        while !ready.exists() {
+            assert!(
+                driver.0.try_wait().unwrap().is_none(),
+                "crash driver exited before readiness"
+            );
+            assert!(
+                Instant::now() < deadline,
+                "crash worker did not reach viewer"
+            );
             thread::sleep(Duration::from_millis(20));
         }
-        let stdout = stdout.join().unwrap();
-        let stderr = stderr.join().unwrap();
-        assert!(
-            process.0.wait().unwrap().success(),
-            "console case {case} failed:\n{stdout}\n{stderr}"
+        let data = std::fs::read_to_string(&ready).unwrap();
+        let fields = data
+            .split_whitespace()
+            .map(|s| s.parse::<usize>().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(fields.len(), 3);
+        let worker = open_process(u32::try_from(fields[0]).unwrap());
+        cli_handle = Some(open_process(u32::try_from(fields[1]).unwrap()));
+        let cli = cli_handle.as_ref().unwrap();
+        assert_eq!(
+            unsafe { WaitForSingleObject(worker.as_raw_handle(), 0) },
+            WAIT_TIMEOUT
         );
-        assert!(
-            stdout.contains(&format!("worker case {case}: verified")),
-            "{stdout}"
+        assert_eq!(
+            unsafe { WaitForSingleObject(cli.as_raw_handle(), 0) },
+            WAIT_TIMEOUT
         );
-        eprintln!("Windows real-console case {case}: passed\n{stderr}");
+        {
+            let worker_pipe = duplicate_from(&worker, fields[2]);
+            let cli_pipe = duplicate_from(cli, fields[2]);
+            assert_eq!(
+                unsafe { GetFileType(worker_pipe.as_raw_handle()) },
+                FILE_TYPE_PIPE
+            );
+            assert_ne!(
+                unsafe {
+                    CompareObjectHandles(worker_pipe.as_raw_handle(), cli_pipe.as_raw_handle())
+                },
+                0,
+                "CLI did not inherit the worker diagnostic pipe"
+            );
+        }
+        std::fs::write(control.path().join("release"), b"go").unwrap();
+        assert_eq!(
+            unsafe { WaitForSingleObject(worker.as_raw_handle(), 5000) },
+            WAIT_OBJECT_0
+        );
+        let mut worker_exit = 0;
+        assert_ne!(
+            unsafe { GetExitCodeProcess(worker.as_raw_handle(), &mut worker_exit) },
+            0,
+            "GetExitCodeProcess: {}",
+            std::io::Error::last_os_error()
+        );
+        assert_eq!(worker_exit, 97, "worker did not exit at the intended point");
+        while driver.0.try_wait().unwrap().is_none() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(20));
+        }
+        let finished = driver.0.try_wait().unwrap().is_some();
+        if !finished {
+            let joining = control.path().join("joining").exists();
+            let cli_was_alive =
+                unsafe { WaitForSingleObject(cli.as_raw_handle(), 0) } == WAIT_TIMEOUT;
+            panic!(
+                "crash driver timed out after worker exit; joining={joining}, \
+             CLI alive before cleanup={cli_was_alive}"
+            );
+        }
+        let status = driver.0.wait().unwrap();
+        assert_eq!(
+            unsafe { WaitForSingleObject(worker.as_raw_handle(), 5000) },
+            WAIT_OBJECT_0
+        );
+        assert_eq!(
+            unsafe { WaitForSingleObject(cli.as_raw_handle(), 5000) },
+            WAIT_OBJECT_0
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.path().join("keep.txt")).unwrap(),
+            "keep"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.path().join("remove.txt")).unwrap(),
+            "remove"
+        );
+        status
+    }));
+    drop(job);
+    let reason = result.as_ref().err().map(|error| {
+        error
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| error.downcast_ref::<&str>().copied())
+            .unwrap_or("non-string panic")
+    });
+    assert_eq!(
+        unsafe { WaitForSingleObject(driver.0.as_raw_handle(), 5000) },
+        WAIT_OBJECT_0,
+        "supervised crash driver did not terminate after job close; original failure: {reason:?}"
+    );
+    if let Some(cli) = cli_handle {
+        assert_eq!(
+            unsafe { WaitForSingleObject(cli.as_raw_handle(), 5000) },
+            WAIT_OBJECT_0,
+            "supervised CLI did not terminate after job close; original failure: {reason:?}"
+        );
     }
+    driver.0.wait().expect("reap supervised crash driver");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while (!stdout.is_finished() || !stderr.is_finished()) && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        stdout.is_finished() && stderr.is_finished(),
+        "diagnostic readers did not finish after job close; original failure: {reason:?}"
+    );
+    let (stdout, stderr) = join_output(stdout, stderr).unwrap_or_else(|diagnostics| {
+        panic!("crash supervision failed; original failure: {reason:?}\n{diagnostics}")
+    });
+    let status = match &result {
+        Ok(status) => *status,
+        Err(_) => panic!(
+            "crash supervision failed: {}\nstdout:\n{stdout}\nstderr:\n{stderr}",
+            reason.unwrap_or("unknown failure")
+        ),
+    };
+    assert!(
+        !status.success(),
+        "crash driver unexpectedly succeeded:\n{stdout}\n{stderr}"
+    );
+    assert!(
+        stderr.contains("console case abnormal failed; worker exit: Some(97):"),
+        "{stdout}\n{stderr}"
+    );
+    eprintln!("Windows abnormal-worker cleanup: passed (worker, inherited pipe, CLI termination)");
 }

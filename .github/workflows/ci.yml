@@ -35,9 +35,16 @@ jobs:
           [Environment]::OSVersion.VersionString
           rustc --version
           if ($LASTEXITCODE -ne 0) { throw 'Cannot determine Rust version' }
+          $selector = 'pager_console::real_console_acceptance'
+          $listed = @(cargo test --locked --test cli $selector -- --ignored --exact --list)
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot list Console trial test' }
+          $matches = @($listed | Where-Object { $_ -eq "${selector}: test" })
+          if ($matches.Count -ne 1) {
+            throw "Expected exactly one Console trial test; found $($matches.Count). Output: $($listed -join "`n")"
+          }
           for ($attempt = 1; $attempt -le 3; $attempt++) {
             Write-Host "Windows Console trial $attempt / 3"
-            cargo test --locked --test cli pager_console::real_console_acceptance -- --ignored --exact --nocapture
+            cargo test --locked --test cli $selector -- --ignored --exact --nocapture
             if ($LASTEXITCODE -ne 0) { throw "Console trial $attempt failed" }
           }
 

@@ -59,9 +59,11 @@ Windows では、次の明示実行用の統合テストを使います。
 cargo test --locked --test cli pager_console::real_console_acceptance -- --ignored --exact --nocapture
 ```
 
-各ケースに独立した非表示の Windows Console を作り、呼び出し元のコンソールを切断したり、その入力へキーを送ったりしません。確認、パイプ入力パターン、`q`、Escape、Ctrl+C、移動・再折り返し、起動後の端末寸法エラーを対象とし、画面出力、終了コード、fixture の内容、入力モードの復元を検証します。移動のケースには、スクロールと欠落のない折り返しを確認するため長い名前のファイルを追加します。worker は終了時に所属プロセスを回収する Windows job への割り当てを待って CLI を起動するため、worker の異常終了時にも検証対象 CLI を残しません。一時 fixture は親プロセスが管理します。
+各ケースに独立した非表示の Windows Console を作り、呼び出し元のコンソールを切断したり、その入力へキーを送ったりしません。確認、パイプ入力パターンでの肯定・否定回答、`q`、Escape、Ctrl+C、移動・再折り返し、起動後の端末寸法エラーを対象とし、画面出力、終了コード、fixture の内容、入力モードの復元を検証します。移動のケースには、スクロールと欠落のない折り返しを確認するため長い名前のファイルを追加します。worker は終了時に所属プロセスを回収する Windows job への割り当てを待って CLI を起動し、親は診断パイプの読み取りを待つ前に job を閉じます。別の監督付き異常終了試験では、起動中の CLI が診断パイプを継承し、fixture を削除せず終了したことを確認します。一時 fixture は親プロセスが管理します。
 
 通常の `cargo test` では driver と worker の入口は ignored と表示され、コンソール確認は実行されません。無制限の `--ignored` ではなく上記の正確なコマンドを使ってください。明示実行では、コンソール未対応、起動エラー、タイムアウト、検証失敗を黙ってスキップせず失敗として扱います。CI の独立した `Windows Console trial` ジョブは Rust 1.88／stable で反復実行しますが、ブランチ保護の必須ゲートへ設定されたことを意味しません。
+
+中止と端末エラーのケースでは、最後に表示されている画面に確認プロンプトがないことを検査します。一時的に表示され、その後消去またはスクロールされたプロンプトがなかったことまでは保証しません。
 
 厳密なキュー済み入力のケースは手動のままです。通常のキー送信だけでは、`yes` が cleanup flush より前に到着したと証明できません。また非表示コンソールの試験は、Windows Terminal などの対話ホストでの描画や実キーボード・IME の確認を代替しません。
 
@@ -74,7 +76,7 @@ v0.8.0 の公開前に Windows build 26300 で全8ケースを確認済みです
 | Rust 単体・CLI／ライブラリー統合・ドキュメントテスト | Windows／Ubuntu × Rust 1.88.0／stable。Ubuntu は PTY テストを含む | Windows ネイティブと Ubuntu 26.04 Docker。Docker は両 toolchain、Ubuntu PTY を含む |
 | 配布ソースにリポジトリーのテストを適用 | Windows／Ubuntu × Rust 1.88.0／stable | Docker は両 toolchain。Windows でも個別実行可能 |
 | 補完スモークテスト | stable の Ubuntu Bash、Windows Git Bash／PowerShell 5.1／PowerShell 7 | 必要に応じて各シェルで実行 |
-| Windows Console 自動化 | Rust 1.88／stable の独立した試行ジョブ。実際の run 結果を確認 | 上記の明示実行で7ケース。厳密なキュー済み入力の破棄は対象外 |
+| Windows Console 自動化 | Rust 1.88／stable の独立した試行ジョブ。実際の run 結果を確認 | 上記の明示実行で8ケース。厳密なキュー済み入力の破棄は対象外 |
 | Windows の対話端末ホスト | 非表示コンソールの自動化では対象外 | ホスト・描画の手動確認と厳密なキュー済み入力の確認を維持 |
 
 CI の `ubuntu-latest` と Docker の Ubuntu 26.04 は同じバージョンとは限りません。シンボリックリンクの作成には、Windows では Developer Mode または管理者権限が必要な場合があります。
