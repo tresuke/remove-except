@@ -94,7 +94,7 @@ mod tests {
         let mut output = Vec::new();
         write_script(
             CompletionShell::Powershell,
-            crate::Args::command(),
+            crate::cli::args::Args::command(),
             &mut output,
         )
         .unwrap();

@@ -1,4 +1,4 @@
-use super::InputError;
+use super::error::InputError;
 use anyhow::Result;
 use std::path::{Path, PathBuf};
 

@@ -8,7 +8,7 @@ use jiff::{
 };
 use remove_except::{ModifiedRange, PlanOptions};
 
-use crate::InputError;
+use super::error::InputError;
 
 #[derive(Debug)]
 struct ParsedBoundary {

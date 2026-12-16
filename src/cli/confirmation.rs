@@ -1,5 +1,6 @@
 use super::display::write_selection_bounds;
-use super::{Selection, display_root_path, escape_control_characters};
+use super::paths::{display_root_path, escape_control_characters};
+use super::selection::Selection;
 use anyhow::{Context, Result};
 use remove_except::RemovalPlan;
 use std::fs;

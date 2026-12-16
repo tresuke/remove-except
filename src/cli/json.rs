@@ -1,4 +1,6 @@
-use super::{Args, SafetyGuardViolation, Selection, escape_control_characters};
+use super::paths::escape_control_characters;
+use super::safety::{GuardSettings, SafetyGuardViolation};
+use super::selection::Selection;
 use anyhow::{Context, Result};
 use remove_except::{ItemType, PlannedItem, RemovalPlan, SizeRange};
 use serde::Serialize;
@@ -20,9 +22,18 @@ struct JsonPlan<'a> {
 }
 
 #[derive(Serialize)]
-struct JsonSafetyGuards {
+pub(super) struct JsonSafetyGuards {
     require_match: bool,
     max_delete_items: Option<u64>,
+}
+
+impl From<GuardSettings> for JsonSafetyGuards {
+    fn from(settings: GuardSettings) -> Self {
+        Self {
+            require_match: settings.require_match,
+            max_delete_items: settings.max_delete_items,
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -46,7 +57,7 @@ pub(super) fn json_plan_text(
     plan: &RemovalPlan,
     patterns: &[String],
     selection: &Selection,
-    args: &Args,
+    guards: JsonSafetyGuards,
     guard_violations: &[SafetyGuardViolation],
 ) -> Result<String> {
     let root = unicode_path(plan.root())?;
@@ -54,10 +65,7 @@ pub(super) fn json_plan_text(
         schema_version: JSON_SCHEMA_VERSION,
         root,
         direct_match_count: plan.direct_match_count(),
-        guards: JsonSafetyGuards {
-            require_match: args.require_match,
-            max_delete_items: args.max_delete_items.first().copied(),
-        },
+        guards,
         guard_violations: guard_violations
             .iter()
             .map(SafetyGuardViolation::json_name)

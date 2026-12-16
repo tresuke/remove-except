@@ -1,8 +1,21 @@
-use super::{PlanRenderOptions, Selection, display_root_path, escape_control_characters};
+use super::paths::{display_root_path, escape_control_characters};
+use super::selection::Selection;
 use console::style;
 use remove_except::{ItemType, PlannedItem};
 use std::io::{self, BufWriter, Write};
 use std::ops::Range;
+
+#[derive(Default)]
+pub(super) struct PlanRenderOptions<'a> {
+    pub(super) dry_run: bool,
+    pub(super) force: bool,
+    pub(super) keep_summary: bool,
+    pub(super) delete_summary: bool,
+    pub(super) flat: bool,
+    pub(super) sort_by_type: bool,
+    pub(super) colors_enabled: bool,
+    pub(super) selection: Option<&'a Selection>,
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum SectionKind {
@@ -154,7 +167,7 @@ pub(super) fn render_plan_with_selection(
         direct_match_count: plan.direct_match_count(),
         delete_root_count: plan.delete_roots().len(),
         colors_enabled: options.colors_enabled,
-        filtered: options.selection.is_some_and(super::Selection::is_active),
+        filtered: options.selection.is_some_and(Selection::is_active),
     };
     let keep_line = output.lines;
     print_item_section(
