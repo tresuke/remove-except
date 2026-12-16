@@ -1,4 +1,4 @@
-use super::InputError;
+use super::error::InputError;
 use anyhow::{Context, Result};
 use std::io::Read;
 
@@ -47,8 +47,8 @@ pub(super) fn read_patterns(mut reader: impl Read) -> Result<Vec<String>> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::error::InputError;
     use super::read_patterns;
-    use crate::InputError;
 
     #[test]
     // Verify stdin patterns strip only a leading BOM and line terminators and skip empty lines.

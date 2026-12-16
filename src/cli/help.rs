@@ -1,4 +1,4 @@
-use super::Args;
+use super::args::Args;
 use clap::CommandFactory;
 use clap::builder::styling::{AnsiColor, Styles};
 use std::io::{self, IsTerminal};
