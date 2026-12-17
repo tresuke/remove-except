@@ -12,7 +12,7 @@ use regex_automata::{meta::Regex, util::syntax};
 use crate::error::{invalid, invalid_with_source};
 use crate::path::{
     is_absolute_pattern, is_drive_relative_path, normalize_absolute_for_match, path_matches_prefix,
-    paths_equal,
+    strip_path_prefix,
 };
 
 #[cfg(windows)]
@@ -189,7 +189,14 @@ pub(super) fn normalize_pattern(root_text: &str, pattern: &str) -> Result<String
 
     if is_absolute_pattern(pattern) {
         let boundary_root = root_text.trim_end_matches('/');
-        let Some(relative) = strip_case_insensitive_prefix(&normalized, boundary_root) else {
+        let relative = strip_path_prefix(&normalized, boundary_root).and_then(|suffix| {
+            if suffix.is_empty() {
+                Some(suffix)
+            } else {
+                suffix.strip_prefix('/')
+            }
+        });
+        let Some(relative) = relative else {
             return Err(invalid(format!(
                 "Absolute pattern is outside the processing root: {pattern}"
             )));
@@ -206,24 +213,6 @@ fn normalize_relative_pattern(pattern: &str) -> String {
         .filter(|component| !component.is_empty() && *component != ".")
         .collect::<Vec<_>>()
         .join("/")
-}
-
-fn strip_case_insensitive_prefix<'a>(path: &'a str, prefix: &str) -> Option<&'a str> {
-    let mut path_chars = path.char_indices();
-    let mut prefix_bytes = 0;
-    for _ in prefix.chars() {
-        let (index, character) = path_chars.next()?;
-        prefix_bytes = index + character.len_utf8();
-    }
-    if !paths_equal(&path[..prefix_bytes], prefix) {
-        return None;
-    }
-    let suffix = &path[prefix_bytes..];
-    if suffix.is_empty() {
-        Some(suffix)
-    } else {
-        suffix.strip_prefix('/')
-    }
 }
 
 #[cfg(all(test, unix))]
@@ -409,6 +398,7 @@ mod normalization_tests {
         assert_eq!(normalize_pattern("/work", ".").unwrap(), "");
         assert_eq!(normalize_pattern("/work", "./").unwrap(), "");
         assert_eq!(normalize_pattern("/work", "./.").unwrap(), "");
+        assert_eq!(normalize_pattern("/work", "/work").unwrap(), "");
     }
 
     #[test]
@@ -453,6 +443,14 @@ mod normalization_tests {
         let error = normalize_pattern(&root.to_string_lossy(), &sibling_pattern.to_string_lossy())
             .unwrap_err();
 
+        assert!(error.to_string().contains("outside the processing root"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn absolute_patterns_use_case_sensitive_root_matching() {
+        let error = normalize_pattern("/work", "/WORK/file.txt").unwrap_err();
+        assert!(error.downcast_ref::<crate::ValidationError>().is_some());
         assert!(error.to_string().contains("outside the processing root"));
     }
 }
@@ -520,6 +518,11 @@ mod tests {
             normalize_pattern("C:/Keep", "c:/Keep/file.txt").unwrap(),
             "file.txt"
         );
+        assert_eq!(
+            normalize_pattern("C:/Keep", "c:/Keep/file.txt").unwrap(),
+            "file.txt"
+        );
+        assert!(normalize_pattern("C:/Keep", "c:/Keeper/file.txt").is_err());
         assert!(normalize_pattern("C:/keep", "c:/keeping/file.txt").is_err());
     }
 

@@ -42,7 +42,7 @@ pub(super) fn paths_equal(left: &str, right: &str) -> bool {
     }
 }
 
-fn strip_path_prefix<'a>(path: &'a str, prefix: &str) -> Option<&'a str> {
+pub(super) fn strip_path_prefix<'a>(path: &'a str, prefix: &str) -> Option<&'a str> {
     let mut path_chars = path.char_indices();
     let mut prefix_bytes = 0;
     for _ in prefix.chars() {
@@ -105,7 +105,9 @@ pub(super) fn display_path(path: &Path) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{display_path, is_filesystem_root, path_matches_prefix, paths_equal};
+    use super::{
+        display_path, is_filesystem_root, path_matches_prefix, paths_equal, strip_path_prefix,
+    };
     use std::path::Path;
 
     #[test]
@@ -125,10 +127,21 @@ mod tests {
 
     #[test]
     fn prefix_matching_respects_component_boundaries() {
+        assert!(path_matches_prefix("keep/file.txt", ""));
         assert!(path_matches_prefix("keep", "keep"));
         assert!(path_matches_prefix("keep/file.txt", "keep"));
         assert!(!path_matches_prefix("keeper/file.txt", "keep"));
         assert!(!path_matches_prefix("other/keep/file.txt", "keep"));
+    }
+
+    #[test]
+    fn strip_path_prefix_preserves_suffix_and_rejects_short_paths() {
+        assert_eq!(strip_path_prefix("keep", "keep"), Some(""));
+        assert_eq!(
+            strip_path_prefix("keep/file.txt", "keep"),
+            Some("/file.txt")
+        );
+        assert_eq!(strip_path_prefix("kee", "keep"), None);
     }
 
     #[cfg(windows)]
@@ -136,6 +149,7 @@ mod tests {
     fn prefix_comparison_handles_different_utf8_byte_lengths() {
         assert!(path_matches_prefix("Keep/file.txt", "Keep"));
         assert!(path_matches_prefix("Keep", "Keep"));
+        assert!(path_matches_prefix("Keep/file.txt", "Keep"));
         assert!(paths_equal("K", "k"));
         assert!(!paths_equal("ß", "SS"));
     }
