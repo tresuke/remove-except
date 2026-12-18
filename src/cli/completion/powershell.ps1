@@ -1,4 +1,5 @@
 
+    # Stop completing options after the argument terminator, including when it is quoted.
     $previous = ''
     for ($i = 1; $i -lt $commandAst.CommandElements.Count; $i++) {
         $element = $commandAst.CommandElements[$i]
@@ -40,4 +41,3 @@
             )
         }
     }
-}

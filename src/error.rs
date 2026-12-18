@@ -4,9 +4,9 @@ use std::fmt;
 
 /// Marks an error caused by an invalid processing root or invalid keep conditions.
 ///
-/// [`crate::build_plan`] returns [`anyhow::Error`] values. When the failure was caused by
-/// the caller's input rather than by filesystem traversal, the error carries a
-/// `ValidationError`, which can be detected with [`anyhow::Error::downcast_ref`]:
+/// Planning functions and range constructors return [`anyhow::Error`] values. Input
+/// validation failures carry a `ValidationError`, which can be detected with
+/// [`anyhow::Error::downcast_ref`]:
 ///
 /// ```
 /// use remove_except::{ValidationError, build_plan};
@@ -15,10 +15,11 @@ use std::fmt;
 /// assert!(error.downcast_ref::<ValidationError>().is_some());
 /// ```
 ///
-/// Validation errors include missing conditions, empty patterns, invalid time ranges, invalid glob syntax, patterns that
-/// escape the processing root, Windows drive-relative paths, and roots that cannot be
-/// resolved, are not directories, or are filesystem roots. Errors while walking beneath a
-/// valid root are not validation errors. The message text is not a stable API contract.
+/// Validation errors include missing conditions, empty patterns, invalid time or size ranges,
+/// invalid glob syntax, patterns that escape the processing root, Windows drive-relative
+/// paths, and roots that cannot be resolved, are not directories, or are filesystem roots.
+/// Traversal, required metadata, and path-encoding errors are not validation errors.
+/// The message text is not a stable API contract.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ValidationError {
     message: String,

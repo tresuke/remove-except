@@ -46,6 +46,7 @@ contents=(
     'Hidden entries are included in the plan.'
 )
 
+# Rewrite only these named fixtures; the expected symbolic link is validated before replacement.
 for index in "${!paths[@]}"; do
     file_path="$workspace/${paths[$index]}"
     mkdir -p -- "$(dirname -- "$file_path")"

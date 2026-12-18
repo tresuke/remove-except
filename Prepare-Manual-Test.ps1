@@ -16,6 +16,7 @@ $fixtures = [ordered]@{
     '.hidden-example'                  = 'Hidden entries are included in the plan.'
 }
 
+# Rewrite only these named fixtures; the expected symbolic link is validated before replacement.
 foreach ($relativePath in $fixtures.Keys) {
     $filePath = Join-Path $workspace $relativePath
     $parent = Split-Path -Parent $filePath

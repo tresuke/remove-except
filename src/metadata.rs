@@ -22,6 +22,10 @@ pub(crate) struct FileMetadata {
     pub(crate) modified: Option<SystemTime>,
 }
 
+/// Reads metadata without following the final path component and rejects non-regular files.
+///
+/// The size is always returned; modification time is read only when requested. A non-regular
+/// entry or a Windows reparse point causes an error instead of following the final component.
 pub(crate) fn file_metadata(path: &Path, read_modified: bool) -> Result<FileMetadata> {
     #[cfg(windows)]
     let metadata = {
@@ -31,6 +35,7 @@ pub(crate) fn file_metadata(path: &Path, read_modified: bool) -> Result<FileMeta
             SECURITY_SQOS_PRESENT,
         };
 
+        // Inspect the directory entry itself so reparse points are not followed.
         let file = std::fs::OpenOptions::new()
             .access_mode(0)
             .custom_flags(

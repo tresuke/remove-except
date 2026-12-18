@@ -8,6 +8,7 @@ if [[ -e "$workspace_root" || -L "$workspace_root" ]]; then
     exit 1
 fi
 mkdir -- "$workspace_root"
+# Cleanup is limited to this scratch copy, created only after the path check above.
 trap 'rm -rf -- "$workspace_root"' EXIT
 
 tar -C "$source_root" \

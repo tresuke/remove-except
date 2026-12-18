@@ -7,6 +7,7 @@ pub(super) fn wrap_line(text: &str, width: usize) -> io::Result<Vec<String>> {
     let mut plain = String::new();
     let mut offsets = Vec::new();
     let mut original_offset = 0;
+    // Map visible text boundaries back to the source so wrapping preserves ANSI styling.
     for (part, ansi) in AnsiCodeIterator::new(text) {
         if !ansi {
             for (index, character) in part.char_indices() {

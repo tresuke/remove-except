@@ -35,6 +35,7 @@ fn decode_utf8_regex_literals(regex: &str) -> Result<String> {
     let mut decoded = String::with_capacity(regex.len());
     let mut offset = 0;
 
+    // globset encodes non-ASCII literals as UTF-8 byte escapes; rebuild each run for Unicode matching.
     while offset < bytes.len() {
         if bytes.get(offset..offset + 2) == Some(br"\\") {
             decoded.push_str(r"\\");

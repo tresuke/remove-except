@@ -1,6 +1,6 @@
 #![warn(missing_docs)]
 
-//! Safe removal plan generation for cleaning directories while keeping specified items.
+//! Read-only removal plan generation for cleaning directories while keeping specified items.
 //!
 //! `remove-except` scans beneath a chosen processing root, compares discovered filesystem
 //! items against keep patterns and optional modification-time and file-size bounds, and creates an
@@ -10,16 +10,16 @@
 //!
 //! # Safety by Design
 //!
-//! - **Separation of Planning and Deletion**: [`build_plan`] is strictly read-only.
+//! - **Separation of Planning and Deletion**: Planning is strictly read-only.
 //!   It records an in-memory plan from entries observed during traversal. The traversal is not
 //!   an atomic or protected filesystem snapshot and does not lock or prevent concurrent changes.
 //!   It does not create, modify, or delete any files or directories.
 //! - **Root Protection**: The processing root itself is never included in the plan,
-//!   and filesystem roots (such as `/` on Unix or `C:\` on Windows) are rejected to prevent
-//!   catastrophic deletion.
-//! - **No Symlink Traversal**: Symbolic links encountered beneath the root are never followed.
-//!   Each link is evaluated as an individual leaf item; if targeted for deletion, only the
-//!   symbolic link itself is deleted, never its target.
+//!   and filesystem roots (such as `/` on Unix or `C:\` on Windows) are rejected to reduce
+//!   the risk of deleting an entire filesystem.
+//! - **No Symlink Traversal**: Symbolic links encountered beneath the root are not followed.
+//!   Each link is evaluated as an individual leaf item. A root that is itself a symbolic link
+//!   is resolved to its target.
 //! - **Unambiguous Paths**: The normalized root and every scanned entry path must be
 //!   representable as Unicode. Otherwise, planning fails without returning a partial plan.
 //!
@@ -29,28 +29,32 @@
 //! accepts modification-time and/or file-size ranges without patterns. Multiple patterns
 //! use OR, while each range is combined with the pattern condition and other ranges using AND.
 //! When either range is present, only matching regular files and their ancestors are kept.
-//! The following pattern retention rules describe behavior without a time or size range:
+//! If no item directly matches, every observed item is a deletion target.
 //!
 //! - `*` matches any sequence of non-separator characters within a single directory component.
 //! - `?` matches one Unicode scalar value other than a separator. A character class also
 //!   matches one Unicode scalar value; combining sequences can therefore require multiple
 //!   wildcards.
 //! - `**` matches zero or more directory levels.
-//! - `[...]` matches any character in the character class, adhering to standard glob rules.
-//! - `{a,b}` matches any of the comma-separated alternatives.
-//! - `.` or `./` represents the processing root and keeps everything beneath it.
-//! - A directory path without glob syntax keeps that directory and all of its contents
-//!   recursively. Glob syntax is `*`, `?`, `[`, `{`, and `}`; on non-Windows platforms,
+//! - `[...]` matches one scalar value other than `/`, even when `/` is explicitly listed
+//!   or included by a negation or range. POSIX classes such as `[[:alpha:]]` use ASCII
+//!   definitions, with Windows case folding also applied.
+//! - `{a,b}` matches any of the comma-separated alternatives; alternatives may nest up
+//!   to 100 levels.
+//! - Without time or size ranges, `.` or `./` keeps everything beneath the root.
+//! - Without ranges, a directory path without glob syntax keeps that directory and all of its
+//!   contents recursively. Glob syntax is `*`, `?`, `[`, `{`, and `}`; on non-Windows platforms,
 //!   `\` is also glob syntax because it escapes the next character. On Windows, `\` is a
 //!   path separator.
-//! - A glob match keeps the matching item and all required ancestor directories up to the root,
+//! - Without ranges, a glob match keeps the matching item and all required ancestor directories,
 //!   but does *not* recursively keep unmatched descendants. For instance, `dir/*` matches
 //!   items directly beneath `dir/`, but does not recursively keep unmatched contents of
 //!   subdirectories beneath them. Likewise, `dir/**` does not match `dir` itself, and an
 //!   escaped name such as `backup[[]2025]` keeps only that directory; append `/**` to keep
 //!   its contents.
-//! - Relative patterns are resolved relative to the processing root. Patterns containing a
-//!   `..` component are rejected.
+//! - Relative patterns are resolved relative to the processing root. Absolute patterns must
+//!   be under the normalized root, after resolving any root symbolic link. Patterns containing
+//!   a `..` component are rejected.
 //! - Leading and trailing whitespace in patterns is preserved.
 //!
 //! # Platform Differences
@@ -117,7 +121,9 @@ use pattern::compile_patterns;
 ///   next character). `?` and a character class each match one Unicode scalar value.
 ///   Literal directories without glob syntax match recursively; glob matches do not keep
 ///   unmatched descendants. Relative patterns are resolved relative to `root`. Patterns
-///   containing a `..` component are rejected. Leading and trailing whitespace is preserved.
+///   containing a `..` component are rejected. Absolute patterns must be under the normalized
+///   root, after resolving root symbolic links. Leading and trailing whitespace is preserved.
+///   See the [crate-level documentation](crate) for matching details.
 ///
 /// # Safety and Behavior
 ///
@@ -131,15 +137,18 @@ use pattern::compile_patterns;
 ///   Link targets beneath `root` are not checked because those links are not followed.
 /// - **Observed Entries**: The plan contains entries observed during traversal. The traversal
 ///   is not atomic and does not lock or prevent concurrent filesystem changes. The plan is not
-///   refreshed if the filesystem changes after construction.
+///   refreshed if the filesystem changes after construction. In particular, recursive removal
+///   of a planned directory can also remove items added after planning, and the plan does not
+///   ensure that paths still identify the same objects.
 ///
 /// # Errors
 ///
 /// Returns an error in the following circumstances (exact error message strings are not part
 /// of the stable API contract):
 ///
-/// - **Pattern errors**: `patterns` is empty, a pattern contains invalid glob syntax, or a
-///   pattern escapes `root` (e.g., starts with `../` or resolves to an ancestor).
+/// - **Pattern errors**: `patterns` or an individual pattern is empty, a pattern contains
+///   invalid glob syntax, or a pattern escapes `root` (e.g., starts with `../` or resolves
+///   to an ancestor).
 /// - **Root errors**: `root` cannot be resolved, is not a directory, is a filesystem root,
 ///   or is a Windows drive-relative path.
 /// - **I/O errors**: Directory traversal fails due to filesystem permissions or I/O errors.
@@ -180,9 +189,11 @@ pub fn build_plan(root: &Path, patterns: &[String]) -> Result<RemovalPlan> {
 /// An empty pattern list omits the pattern condition, but at least one pattern or range
 /// is required. Without ranges, behavior matches [`build_plan`].
 ///
-/// This operation does not follow child symbolic links and does not provide a filesystem
-/// snapshot. Size bounds compare logical file lengths in bytes. A failure to obtain required
-/// metadata aborts the entire plan.
+/// Root and pattern requirements and the safety limitations are the same as for [`build_plan`].
+/// A literal directory pattern does not bypass an active range. Time and size ranges use
+/// inclusive lower and exclusive upper bounds; size compares logical file lengths in bytes.
+/// Required metadata is read only for regular files that match the pattern condition, and a
+/// failure to obtain it aborts the entire plan.
 ///
 /// # Errors
 ///

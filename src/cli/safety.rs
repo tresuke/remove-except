@@ -21,6 +21,7 @@ impl SafetyGuardViolation {
     }
 }
 
+/// Evaluates both guards against the same plan, counting all deletion items, not just roots.
 pub(super) fn evaluate(plan: &RemovalPlan, settings: &GuardSettings) -> Vec<SafetyGuardViolation> {
     let mut violations = Vec::new();
     if settings.require_match && plan.direct_match_count() == 0 {

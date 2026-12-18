@@ -112,7 +112,7 @@ impl PlanOptions {
         }
     }
 
-    /// Adds a file-size range to these options.
+    /// Sets the file-size range, replacing any existing size range.
     ///
     /// This can be used with [`PlanOptions::default`] for size-only selection or chained
     /// after [`PlanOptions::new`] to combine size and modification-time conditions.
@@ -181,6 +181,8 @@ impl PlannedItem {
 ///
 /// Created by [`crate::build_plan`] or [`crate::build_plan_with_options`]. Constructing or querying a `RemovalPlan` is strictly
 /// read-only and never modifies the filesystem.
+/// The plan is not a filesystem snapshot and does not guarantee that paths still identify
+/// the same objects when used later.
 ///
 /// # Item Collections
 ///
@@ -243,8 +245,8 @@ impl RemovalPlan {
 
     /// Returns all items targeted for deletion, sorted by relative path.
     ///
-    /// This is the complete, exhaustive list of all deletion targets, including items inside
-    /// directories that will be removed.
+    /// This includes observed deletion targets inside directories targeted for removal.
+    /// Items added after planning are not listed, but may be removed by recursive deletion.
     pub fn delete_items(&self) -> &[PlannedItem] {
         &self.delete_items
     }
@@ -252,8 +254,9 @@ impl RemovalPlan {
     /// Returns the minimal top-level items targeted for deletion, sorted by relative path.
     ///
     /// If a directory is targeted for deletion, the directory itself is included in this list,
-    /// but its child items are omitted. This provides the minimal set of targets needed to
-    /// execute recursive deletion safely and efficiently.
+    /// but its child items are omitted. Recursive removal can also remove items added to a
+    /// target directory after planning. This list does not guarantee safe deletion or that
+    /// a path still identifies the object observed during planning.
     pub fn delete_roots(&self) -> &[PlannedItem] {
         &self.delete_roots
     }

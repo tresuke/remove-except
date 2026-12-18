@@ -114,6 +114,10 @@ pub(super) fn write_selection_bounds(
     Ok(())
 }
 
+/// Renders the plan and returns half-open line ranges for the keep and delete sections.
+///
+/// Ranges include section content but exclude inter-section spacing and shared warnings;
+/// the viewer uses them to label visible content and navigate between sections.
 pub(super) fn render_plan_with_selection(
     output: &mut impl Write,
     plan: &remove_except::RemovalPlan,
@@ -404,7 +408,6 @@ mod tests {
     }
 
     #[test]
-    // Verify tree markers distinguish directories from symbolic links.
     fn tree_item_suffix_identifies_directories_and_symlinks() {
         assert_eq!(tree_item_suffix(ItemType::Directory), "/");
         assert_eq!(tree_item_suffix(ItemType::File), "");
@@ -412,14 +415,12 @@ mod tests {
     }
 
     #[test]
-    // Verify flat layout sorts directories, files, and symbolic links by type.
     fn flat_item_type_rank_orders_directories_files_and_symlinks() {
         assert!(flat_item_type_rank(ItemType::Directory) < flat_item_type_rank(ItemType::File));
         assert!(flat_item_type_rank(ItemType::File) < flat_item_type_rank(ItemType::Symlink));
     }
 
     #[test]
-    // Verify flat layout colors directories and links but leaves files uncolored.
     fn flat_item_styles_directories_and_symlinks_but_not_files() {
         let _color_test_guard = ColorTestGuard::enable();
 
@@ -433,7 +434,6 @@ mod tests {
     }
 
     #[test]
-    // Verify tree layout colors real directories, symbolic links, and kept parents distinctly.
     fn tree_item_styles_directories_symlinks_and_kept_parents() {
         let temp = assert_fs::TempDir::new().unwrap();
         temp.child("real-dir/file.txt").write_str("file").unwrap();

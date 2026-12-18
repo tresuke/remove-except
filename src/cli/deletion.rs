@@ -6,6 +6,10 @@ use remove_except::{ItemType, PlannedItem};
 
 use super::paths::escape_control_characters;
 
+/// Executes top-level deletion operations in order and stops at the first failure.
+///
+/// A failed recursive operation may already have removed descendants; no rollback is attempted.
+/// The caller must complete plan validation and any required confirmation before invoking this.
 pub(super) fn execute(
     delete_roots: &[PlannedItem],
     mut report: impl FnMut(&str) -> std::io::Result<()>,
@@ -50,6 +54,7 @@ pub(super) fn remove_item(item: &PlannedItem) -> std::io::Result<()> {
 fn remove_file_or_directory_link(path: &Path) -> std::io::Result<()> {
     use std::os::windows::fs::FileTypeExt;
 
+    // Windows requires remove_dir for directory links; symlink_metadata inspects the link itself.
     let file_type = fs::symlink_metadata(path)?.file_type();
     if file_type.is_dir() || file_type.is_symlink_dir() {
         fs::remove_dir(path)

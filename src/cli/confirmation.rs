@@ -137,7 +137,6 @@ mod tests {
     use remove_except::build_plan;
 
     #[test]
-    // Verify only a newline-terminated `y` or `yes` line confirms.
     fn read_confirmation_requires_a_full_affirmative_line() {
         for answer in ["y\n", "YES\r\n", " yes \n"] {
             assert!(read_confirmation(answer.as_bytes()).unwrap(), "{answer:?}");

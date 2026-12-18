@@ -51,6 +51,9 @@ impl Terminal {
         platform::discard_input(&self.input)
     }
 
+    /// Discards pending viewer input and restores the original terminal mode.
+    ///
+    /// Both operations are attempted; either failure must prevent a later confirmation.
     pub(super) fn finish(&mut self) -> io::Result<()> {
         if self.active {
             let discarded = self.discard_input();

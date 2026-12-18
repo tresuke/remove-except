@@ -1,6 +1,16 @@
 $ErrorActionPreference = 'Stop'
 Write-Host "PowerShell $($PSVersionTable.PSVersion) ($($PSVersionTable.PSEdition))"
 
+$template = Join-Path $PSScriptRoot '..\src\cli\completion\powershell.ps1'
+$tokens = $null
+$parseErrors = $null
+[System.Management.Automation.Language.Parser]::ParseFile(
+    (Resolve-Path -LiteralPath $template).Path, [ref] $tokens, [ref] $parseErrors
+) | Out-Null
+if ($parseErrors.Count -gt 0) {
+    throw "Completion template has syntax errors: $($parseErrors -join '; ')"
+}
+
 # Match the startup instructions, including joining native stdout lines in 5.1.
 Get-Command remove-except -CommandType Application -ErrorAction Stop | Out-Null
 $removeExceptCompletion = remove-except --generate-completion powershell

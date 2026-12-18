@@ -38,6 +38,7 @@ pub(super) fn display_root_path(path: &Path) -> String {
 
     #[cfg(windows)]
     {
+        // Keep the prefix when stripping it would make trailing spaces or periods ambiguous.
         if let Some(extended_path) = path_text.strip_prefix("\\\\?\\") {
             let unc_path = extended_path.strip_prefix("UNC\\").or_else(|| {
                 extended_path
