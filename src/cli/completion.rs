@@ -67,7 +67,8 @@ fn write_powershell(command: &Command, output: &mut dyn Write) -> io::Result<()>
         )?;
     }
     writeln!(output, "    }}")?;
-    output.write_all(include_bytes!("completion/powershell.ps1"))
+    output.write_all(include_bytes!("completion/powershell.ps1"))?;
+    writeln!(output, "}}")
 }
 
 fn ps_literal(text: &str) -> String {
