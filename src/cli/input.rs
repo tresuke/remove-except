@@ -70,7 +70,6 @@ mod tests {
     }
 
     #[test]
-    // Verify a carriage return is removed only as part of CRLF, not at the end of unterminated input.
     fn read_patterns_keeps_a_final_unterminated_carriage_return() {
         assert_eq!(read_patterns("a\r".as_bytes()).unwrap(), ["a\r"]);
         assert_eq!(read_patterns("\r".as_bytes()).unwrap(), ["\r"]);

@@ -462,7 +462,6 @@ fn delete_summary_hides_only_delete_paths() {
 }
 
 #[test]
-// Verify --summary both summarizes both kept items and deletion targets.
 // Verify --summary both replaces both path sections with counts and keeps files in a dry run.
 fn summary_both_shows_counts_for_both_sections() {
     let temp = assert_fs::TempDir::new().unwrap();

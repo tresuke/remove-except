@@ -116,6 +116,7 @@ impl Page {
     }
 }
 
+/// Finishing the viewer permits the caller to continue; it never confirms deletion.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum ViewerOutcome {
     Finished,
