@@ -158,12 +158,19 @@ mod tests {
     // Verify filesystem roots are identified correctly on Unix and Windows.
     fn identifies_filesystem_root_paths() {
         assert!(is_filesystem_root(Path::new("/")));
+        assert!(!is_filesystem_root(Path::new("/folder")));
 
         #[cfg(windows)]
         {
             assert!(is_filesystem_root(Path::new("C:\\")));
             assert!(is_filesystem_root(Path::new("\\\\server\\share\\")));
             assert!(!is_filesystem_root(Path::new("C:\\folder")));
+            assert!(is_filesystem_root(Path::new(r"\\?\C:\")));
+            assert!(!is_filesystem_root(Path::new(r"\\?\C:\folder")));
+            assert!(is_filesystem_root(Path::new(r"\\?\UNC\server\share\")));
+            assert!(!is_filesystem_root(Path::new(
+                r"\\?\UNC\server\share\folder"
+            )));
         }
     }
 

@@ -211,7 +211,25 @@ fn build_plan_with_metadata(
     root: &Path,
     patterns: &[String],
     options: &PlanOptions,
+    read_metadata: impl FnMut(&Path, bool) -> Result<metadata::FileMetadata>,
+) -> Result<RemovalPlan> {
+    build_plan_with_walker(
+        root,
+        patterns,
+        options,
+        read_metadata,
+        is_filesystem_root,
+        |path| WalkDir::new(path),
+    )
+}
+
+fn build_plan_with_walker(
+    root: &Path,
+    patterns: &[String],
+    options: &PlanOptions,
     mut read_metadata: impl FnMut(&Path, bool) -> Result<metadata::FileMetadata>,
+    is_root: impl FnOnce(&Path) -> bool,
+    walk: impl FnOnce(&Path) -> WalkDir,
 ) -> Result<RemovalPlan> {
     let has_filter = options.modified_range().is_some() || options.size_range().is_some();
     if patterns.is_empty() && !has_filter {
@@ -232,7 +250,7 @@ fn build_plan_with_metadata(
             format!("Failed to resolve root directory: {}", root.display()),
         )
     })?;
-    if is_filesystem_root(&root) {
+    if is_root(&root) {
         return Err(invalid(format!(
             "Filesystem roots cannot be used as processing roots: {}",
             root.display()
@@ -256,7 +274,7 @@ fn build_plan_with_metadata(
     let mut directory_stack = Vec::new();
     let mut direct_match_count = 0;
 
-    for entry in WalkDir::new(&root).follow_links(false).min_depth(1) {
+    for entry in walk(&root).follow_links(false).min_depth(1) {
         let entry = entry.with_context(|| "Failed to walk root directory")?;
         let depth = entry.depth();
         directory_stack.truncate(depth.saturating_sub(1));
@@ -402,6 +420,57 @@ mod tests {
         modified: Option<std::time::SystemTime>,
     ) -> super::metadata::FileMetadata {
         super::metadata::FileMetadata { size, modified }
+    }
+
+    #[test]
+    fn filesystem_root_rejection_precedes_walker_creation() {
+        let temp = assert_fs::TempDir::new().unwrap();
+        temp.child("sentinel.txt").write_str("sentinel").unwrap();
+        let canonical = std::fs::canonicalize(temp.path()).unwrap();
+        let error = super::build_plan_with_walker(
+            temp.path(),
+            &["keep.txt".to_owned()],
+            &super::PlanOptions::default(),
+            |_, _| panic!("metadata must not be read"),
+            |root| {
+                assert_eq!(root, canonical);
+                true
+            },
+            |_| panic!("walker must not be created for a filesystem root"),
+        )
+        .unwrap_err();
+        assert!(error.downcast_ref::<super::ValidationError>().is_some());
+        assert!(error.to_string().contains("Filesystem roots"));
+        temp.child("sentinel.txt").assert("sentinel");
+    }
+
+    #[test]
+    fn accepted_root_starts_walker_and_builds_plan() {
+        let temp = assert_fs::TempDir::new().unwrap();
+        temp.child("keep.txt").write_str("keep").unwrap();
+        temp.child("remove.txt").write_str("remove").unwrap();
+        let canonical = std::fs::canonicalize(temp.path()).unwrap();
+        let mut walks = 0;
+        let plan = super::build_plan_with_walker(
+            temp.path(),
+            &["keep.txt".to_owned()],
+            &super::PlanOptions::default(),
+            |_, _| panic!("metadata must not be read"),
+            super::is_filesystem_root,
+            |root| {
+                assert_eq!(root, canonical);
+                walks += 1;
+                walkdir::WalkDir::new(&canonical)
+            },
+        )
+        .unwrap();
+        assert_eq!(walks, 1);
+        assert_eq!(plan.direct_match_count(), 1);
+        assert_eq!(plan.keep_items()[0].relative_path(), "keep.txt");
+        assert_eq!(plan.delete_items()[0].relative_path(), "remove.txt");
+        assert_eq!(plan.delete_roots()[0].relative_path(), "remove.txt");
+        temp.child("keep.txt").assert("keep");
+        temp.child("remove.txt").assert("remove");
     }
 
     #[test]
