@@ -186,7 +186,6 @@ fn json_rejects_display_options() {
         ["--summary", "both"].as_slice(),
         ["--layout", "tree"].as_slice(),
         ["--layout", "flat"].as_slice(),
-        ["--sort-by-type"].as_slice(),
     ] {
         Command::cargo_bin("remove-except")
             .unwrap()
@@ -196,6 +195,25 @@ fn json_rejects_display_options() {
             .assert()
             .code(2);
     }
+
+    let output = Command::cargo_bin("remove-except")
+        .unwrap()
+        .args([
+            "--dry-run",
+            "--format",
+            "json",
+            "--sort-by-type",
+            "keep.txt",
+        ])
+        .assert()
+        .code(2)
+        .get_output()
+        .stderr
+        .clone();
+    assert!(
+        String::from_utf8_lossy(&output)
+            .contains("--format json cannot be used with --sort-by-type")
+    );
 }
 
 #[test]

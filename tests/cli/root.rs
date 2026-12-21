@@ -416,8 +416,16 @@ fn child_symlinks_are_not_traversed_or_removed_with_their_targets() {
         .assert()
         .success();
 
-    assert!(std::fs::symlink_metadata(&directory_link).is_err());
-    assert!(std::fs::symlink_metadata(&file_link).is_err());
+    assert_eq!(
+        std::fs::symlink_metadata(&directory_link)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::NotFound
+    );
+    assert_eq!(
+        std::fs::symlink_metadata(&file_link).unwrap_err().kind(),
+        io::ErrorKind::NotFound
+    );
     temp.child("outside/nested/secret.txt").assert("secret");
     temp.child("outside-file.txt").assert("file target");
 }
@@ -488,7 +496,10 @@ fn dangling_directory_symlink_is_removed_without_following_its_target() {
         .assert()
         .success();
 
-    assert!(std::fs::symlink_metadata(&link).is_err());
+    assert_eq!(
+        std::fs::symlink_metadata(&link).unwrap_err().kind(),
+        io::ErrorKind::NotFound
+    );
     assert!(!target.exists());
     temp.child("root/keep.txt").assert("keep");
 }
