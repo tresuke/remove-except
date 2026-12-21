@@ -76,12 +76,12 @@ fn no_removal_operations_do_not_prompt_for_confirmation() {
         .assert()
         .success()
         .get_output()
-        .stdout
         .clone();
-    let output = String::from_utf8_lossy(&output);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
 
-    assert!(output.contains("NO REMOVALS  No deletion operations are needed"));
-    assert!(!output.contains("Are you sure you want to delete"));
+    assert!(stdout.contains("NO REMOVALS  No deletion operations are needed"));
+    assert!(!stderr.contains("Are you sure you want to delete"));
     temp.child("keep/nested/important.txt").assert("keep");
 }
 

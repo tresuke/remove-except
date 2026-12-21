@@ -267,6 +267,65 @@ mod tests {
     use std::io::{self, Write};
 
     #[test]
+    fn invalid_root_stops_all_modes_before_deletion() {
+        let temp = assert_fs::TempDir::new().unwrap();
+        let invalid_root = temp.child("not-a-directory");
+        invalid_root.write_str("sentinel").unwrap();
+
+        for (mode, dry_run, force) in [
+            (&[][..], false, false),
+            (&["--force"][..], false, true),
+            (&["--dry-run", "--force"][..], true, true),
+        ] {
+            let mut arguments = vec![
+                std::ffi::OsString::from("remove-except"),
+                "--root".into(),
+                temp.path().as_os_str().to_owned(),
+                "--pager".into(),
+                "never".into(),
+                "keep.txt".into(),
+            ];
+            arguments.extend(mode.iter().map(std::ffi::OsString::from));
+            let args = Args::try_parse_from(arguments).unwrap();
+            assert_eq!(args.dry_run, dry_run);
+            assert_eq!(args.force, force);
+
+            let mut stdout = Vec::new();
+            let mut builder_calls = 0;
+            let mut remover_calls = 0;
+            let error = run_with_plan_builder_and_remover(
+                args,
+                |root, patterns, options| {
+                    builder_calls += 1;
+                    assert_eq!(root, temp.path());
+                    assert_eq!(patterns, ["keep.txt"]);
+                    build_plan_with_options(invalid_root.path(), patterns, options)
+                },
+                &mut stdout,
+                |_| panic!("no deletion report should be written"),
+                |_| {
+                    remover_calls += 1;
+                    Ok(())
+                },
+            )
+            .unwrap_err();
+            assert!(
+                error
+                    .downcast_ref::<remove_except::ValidationError>()
+                    .is_some()
+            );
+            assert!(matches!(
+                classify_run_error(error),
+                CliError::InvalidInput(_)
+            ));
+            assert_eq!(builder_calls, 1);
+            assert_eq!(remover_calls, 0);
+            assert!(stdout.is_empty());
+            invalid_root.assert("sentinel");
+        }
+    }
+
+    #[test]
     fn plan_generation_failure_stops_before_output_or_deletion() {
         let temp = assert_fs::TempDir::new().unwrap();
         temp.child("keep.txt").write_str("keep").unwrap();

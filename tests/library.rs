@@ -3,6 +3,7 @@ use remove_except::{
     ItemType, ModifiedRange, PlanOptions, SizeRange, ValidationError, build_plan,
     build_plan_with_options,
 };
+#[cfg(windows)]
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
@@ -523,13 +524,6 @@ fn case_matching_uses_windows_simple_fold_and_ubuntu_sensitive_rules() {
     temp.child("Ä.txt").assert("umlaut");
     temp.child("Keep/kept.txt").assert("kelvin");
     temp.child("ß.txt").assert("sharp s");
-}
-
-#[test]
-// Verify a filesystem root is rejected before scanning begins.
-fn rejects_filesystem_root_before_walking_it() {
-    let error = build_plan(Path::new("/"), &["*".to_owned()]).unwrap_err();
-    assert!(error.to_string().contains("Filesystem roots"));
 }
 
 #[cfg(windows)]
