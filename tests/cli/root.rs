@@ -1,5 +1,61 @@
 use super::*;
 use assert_fs::prelude::*;
+use std::io;
+use std::process::{Child, ExitStatus, Stdio};
+use std::time::{Duration, Instant};
+
+struct ScopedChild<'a>(&'a mut Child);
+
+impl ScopedChild<'_> {
+    fn terminate(&mut self) -> io::Result<()> {
+        if self.0.try_wait()?.is_some() {
+            return Ok(());
+        }
+        if let Err(error) = self.0.kill() {
+            if self.0.try_wait()?.is_some() {
+                return Ok(());
+            }
+            return Err(error);
+        }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while self.0.try_wait()?.is_none() {
+            if Instant::now() >= deadline {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "terminated child was not reaped",
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        Ok(())
+    }
+
+    fn wait_for_exit(&mut self) -> io::Result<ExitStatus> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(status) = self.0.try_wait()? {
+                return Ok(status);
+            }
+            if Instant::now() >= deadline {
+                self.terminate()?;
+                return Err(io::Error::new(io::ErrorKind::TimedOut, "child timed out"));
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+impl Drop for ScopedChild<'_> {
+    fn drop(&mut self) {
+        if let Err(error) = self.terminate() {
+            if std::thread::panicking() {
+                eprintln!("Failed to terminate or reap test child: {error}");
+            } else {
+                panic!("Failed to terminate or reap test child: {error}");
+            }
+        }
+    }
+}
 
 #[test]
 // Verify relative roots resolve from the startup directory and do not target items outside it.
@@ -164,27 +220,68 @@ fn force_with_no_matches_removes_all_items_under_selected_root() {
 }
 
 #[test]
-// Verify filesystem roots are rejected even when --force is specified.
-fn filesystem_root_is_rejected_even_with_force() {
+fn invalid_root_is_rejected_in_all_execution_modes() {
     let temp = assert_fs::TempDir::new().unwrap();
-    let filesystem_root = temp.path().ancestors().last().unwrap();
+    let invalid_root = temp.child("not-a-directory");
+    invalid_root.write_str("root sentinel").unwrap();
+    temp.child("sentinel.txt").write_str("sentinel").unwrap();
+    let answer = temp.child("answer.txt");
+    answer.write_str("y\n").unwrap();
+    let stdout = temp.child("stdout.txt");
+    let stderr = temp.child("stderr.txt");
 
-    let output = Command::cargo_bin("remove-except")
-        .unwrap()
+    for mode in [&[][..], &["--force"][..], &["--dry-run", "--force"][..]] {
+        let mut process = std::process::Command::new(env!("CARGO_BIN_EXE_remove-except"))
+            .current_dir(temp.path())
+            .arg("--root")
+            .arg(invalid_root.path())
+            .args(["--pager", "never", "keep-nothing"])
+            .args(mode)
+            .stdin(std::fs::File::open(answer.path()).unwrap())
+            .stdout(std::fs::File::create(stdout.path()).unwrap())
+            .stderr(std::fs::File::create(stderr.path()).unwrap())
+            .spawn()
+            .unwrap();
+        let mut child = ScopedChild(&mut process);
+        let status = child.wait_for_exit().unwrap();
+        let output = std::fs::read(stdout.path()).unwrap();
+        let errors = std::fs::read(stderr.path()).unwrap();
+        assert_eq!(status.code(), Some(2), "{mode:?}: {errors:?}");
+        assert!(output.is_empty(), "{mode:?}: {output:?}");
+        assert!(
+            String::from_utf8_lossy(&errors).contains("Root path is not a directory"),
+            "{mode:?}: {errors:?}"
+        );
+        invalid_root.assert("root sentinel");
+        temp.child("sentinel.txt").assert("sentinel");
+    }
+}
+
+#[test]
+fn isolated_child_is_terminated_and_reaped_on_panic() {
+    let temp = assert_fs::TempDir::new().unwrap();
+    let invalid_root = temp.child("not-a-directory");
+    invalid_root.write_str("root sentinel").unwrap();
+    let mut process = std::process::Command::new(env!("CARGO_BIN_EXE_remove-except"))
         .current_dir(temp.path())
-        .args([
-            "--force",
-            "--root",
-            filesystem_root.to_str().unwrap(),
-            "keep-nothing",
-        ])
-        .assert()
-        .failure()
-        .get_output()
-        .stderr
-        .clone();
-
-    assert!(String::from_utf8_lossy(&output).contains("Filesystem roots"));
+        .arg("--root")
+        .arg(invalid_root.path())
+        .arg("--patterns-from-stdin")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let child = ScopedChild(&mut process);
+    assert!(child.0.try_wait().unwrap().is_none());
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        let _child = child;
+        panic!("simulated test failure");
+    }));
+    assert!(result.is_err());
+    let child = ScopedChild(&mut process);
+    assert!(child.0.try_wait().unwrap().is_some());
+    invalid_root.assert("root sentinel");
 }
 
 #[cfg(windows)]
