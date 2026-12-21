@@ -444,6 +444,65 @@ mod tests {
         temp.child("sentinel.txt").assert("sentinel");
     }
 
+    #[cfg(any(windows, unix))]
+    #[test]
+    fn real_filesystem_root_is_normalized_and_rejected_before_walking() {
+        let temp = assert_fs::TempDir::new().unwrap();
+        temp.child("sentinel.txt").write_str("sentinel").unwrap();
+
+        #[cfg(unix)]
+        let root = std::path::PathBuf::from("/");
+        #[cfg(windows)]
+        let root = {
+            use std::path::{Component, Prefix};
+
+            let fixture = std::fs::canonicalize(temp.path())
+                .expect("temporary fixture path must be canonicalizable");
+            let mut components = fixture.components();
+            let drive = match (components.next(), components.next()) {
+                (Some(Component::Prefix(prefix)), Some(Component::RootDir)) => {
+                    match prefix.kind() {
+                        Prefix::Disk(drive) | Prefix::VerbatimDisk(drive) => drive,
+                        other => panic!("temporary fixture must be on a drive, not {other:?}"),
+                    }
+                }
+                _ => panic!("temporary fixture must have an absolute drive path: {fixture:?}"),
+            };
+            std::path::PathBuf::from(format!("{}:\\", char::from(drive)))
+        };
+        let input = root.join(".");
+        let expected =
+            std::fs::canonicalize(&input).expect("filesystem root must be canonicalizable");
+        let mut checked_roots = Vec::new();
+        let mut walks = 0;
+        let result = super::build_plan_with_walker(
+            &input,
+            &["keep.txt".to_owned()],
+            &super::PlanOptions::default(),
+            |_, _| panic!("metadata must not be read"),
+            |path| {
+                checked_roots.push(path.to_path_buf());
+                super::is_filesystem_root(path)
+            },
+            |_| {
+                walks += 1;
+                walkdir::WalkDir::new(temp.path())
+            },
+        );
+
+        assert_eq!(walks, 0, "walker must not be called for a filesystem root");
+        assert_eq!(checked_roots.len(), 1, "root must be checked once");
+        assert_eq!(checked_roots[0].as_os_str(), expected.as_os_str());
+        let error = result.expect_err("filesystem root must be rejected");
+        assert!(error.downcast_ref::<super::ValidationError>().is_some());
+        assert!(
+            error
+                .to_string()
+                .starts_with("Filesystem roots cannot be used as processing roots:")
+        );
+        temp.child("sentinel.txt").assert("sentinel");
+    }
+
     #[test]
     fn accepted_root_starts_walker_and_builds_plan() {
         let temp = assert_fs::TempDir::new().unwrap();
