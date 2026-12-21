@@ -492,7 +492,7 @@ fn pty_navigation_input_discard_and_independent_confirmation() {
     let end = session.wait_for_status("end after resize", at_end);
     assert_eq!(end.total, top.total);
     assert_eq!(end.last - end.first + 1, resized_rows);
-    // One write queues the entire answer before the viewer-to-confirmation transition.
+    // Send finish and answer in one write; queue timing is not observed.
     session.send(b"cyes\n");
     session.wait_for("[y/N]");
     std::thread::sleep(Duration::from_millis(200));
