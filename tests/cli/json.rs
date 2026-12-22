@@ -245,3 +245,30 @@ fn json_preserves_bidi_path_scalar_as_original_path_data() {
     temp.child(relative_path).assert("keep");
     temp.child("remove.txt").assert("remove");
 }
+
+#[cfg(unix)]
+#[test]
+fn json_keeps_control_and_literal_backslash_paths_distinct() {
+    let temp = assert_fs::TempDir::new().unwrap();
+    let control_path = "a\u{202e}b.txt";
+    let literal_path = r"a\u{202e}b.txt";
+    temp.child(control_path).write_str("control").unwrap();
+    temp.child(literal_path).write_str("literal").unwrap();
+
+    let output = Command::cargo_bin("remove-except")
+        .unwrap()
+        .current_dir(temp.path())
+        .args(["--dry-run", "--format", "json"])
+        .args([control_path, r"a\\u[{]202e[}]b.txt"])
+        .assert()
+        .success()
+        .get_output()
+        .clone();
+
+    let plan = parse_json_stdout(&output);
+    let keep_paths = relative_paths(&plan, "keep_items");
+    assert!(keep_paths.iter().any(|path| path == control_path));
+    assert!(keep_paths.iter().any(|path| path == literal_path));
+    temp.child(control_path).assert("control");
+    temp.child(literal_path).assert("literal");
+}

@@ -55,6 +55,37 @@ fn preview_escapes_control_characters_in_paths() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn tree_and_flat_paths_distinguish_controls_from_literal_escapes() {
+    let temp = assert_fs::TempDir::new().unwrap();
+    temp.child("keep.txt").write_str("keep").unwrap();
+    std::fs::write(temp.path().join("a\u{202e}b"), "control").unwrap();
+    std::fs::write(temp.path().join(r"a\u{202e}b"), "literal").unwrap();
+
+    for layout in [None, Some("flat")] {
+        let mut command = Command::cargo_bin("remove-except").unwrap();
+        command
+            .current_dir(temp.path())
+            .args(["--dry-run", "--pager", "never"]);
+        if let Some(layout) = layout {
+            command.args(["--layout", layout]);
+        }
+        let output = command
+            .arg("keep.txt")
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone();
+        let output = String::from_utf8_lossy(&output);
+
+        assert!(output.contains(r"a\u{202e}b"));
+        assert!(output.contains(r"a\\u{202e}b"));
+        assert!(!output.contains('\u{202e}'));
+    }
+}
+
 #[test]
 // Verify default tree output sorts by relative path and does not show deletion-root markers.
 fn default_display_sorts_by_relative_path_and_marks_kept_parents_without_root_tags() {

@@ -4,7 +4,7 @@ use std::path::Path;
 use anyhow::Result;
 use remove_except::{ItemType, PlannedItem};
 
-use super::paths::escape_control_characters;
+use super::paths::escape_terminal_text;
 
 /// Executes top-level deletion operations in order and stops at the first failure.
 ///
@@ -21,7 +21,7 @@ pub(super) fn execute(
             let completed = index;
             let failed = 1;
             let not_started = total - completed - failed;
-            let path = escape_control_characters(&item.path().to_string_lossy());
+            let path = item.path().to_string_lossy().into_owned();
             let partial_removal_note = if item.item_type() == ItemType::Directory {
                 "; the failed recursive directory removal may already have removed descendants"
             } else {
@@ -30,7 +30,7 @@ pub(super) fn execute(
             let summary = format!(
                 "Deletion stopped: {completed} completed, {failed} failed, and {not_started} not started of {total} top-level operations; failed target: {path}{partial_removal_note}."
             );
-            let context = match report(&summary) {
+            let context = match report(&escape_terminal_text(&summary)) {
                 Ok(()) => format!("Failed to remove {path}"),
                 Err(report_error) => format!(
                     "Failed to remove {path}; also failed to write the deletion failure report: {report_error}. {summary}"
@@ -192,5 +192,41 @@ mod tests {
                 .any(|cause| cause.to_string() == "original deletion failure")
         );
         temp.child("remove.txt").assert("remove");
+    }
+
+    #[test]
+    fn deletion_failure_escapes_path_in_immediate_and_final_diagnostics() {
+        let temp = assert_fs::TempDir::new().unwrap();
+        temp.child("keep.txt").write_str("keep").unwrap();
+        #[cfg(unix)]
+        let name = "bad\n\u{202e}.txt";
+        #[cfg(windows)]
+        let name = "bad\u{202e}.txt";
+        let target = temp.path().join(name);
+        std::fs::write(&target, "remove").unwrap();
+        let plan = build_plan_with_options(
+            temp.path(),
+            &["keep.txt".to_owned()],
+            &PlanOptions::default(),
+        )
+        .unwrap();
+        let mut report = Vec::new();
+        let error = execute(
+            plan.delete_roots(),
+            |summary| writeln!(report, "{summary}"),
+            |_| Err(io::Error::other("injected deletion failure")),
+        )
+        .unwrap_err();
+
+        let report = String::from_utf8(report).unwrap();
+        assert!(report.contains(&super::escape_terminal_text(name)));
+        assert!(!report.contains('\u{202e}'));
+        #[cfg(unix)]
+        assert!(!report.contains("bad\n"));
+
+        let diagnostic = super::super::error::format_anyhow_diagnostic(&error);
+        assert!(diagnostic.contains(&super::escape_terminal_text(name)));
+        assert!(!diagnostic.contains('\u{202e}'));
+        assert!(diagnostic.contains("injected deletion failure"));
     }
 }

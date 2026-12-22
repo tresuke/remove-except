@@ -67,18 +67,36 @@ pub(super) fn display_root_path(path: &Path) -> String {
     path_text.into_owned()
 }
 
-pub(super) fn escape_control_characters(text: &str) -> String {
+pub(super) fn escape_terminal_text(text: &str) -> String {
     let mut escaped = String::with_capacity(text.len());
     for character in text.chars() {
-        if character.is_control() {
-            escaped.extend(character.escape_debug());
-        } else if is_bidi_control(character) {
-            escaped.extend(character.escape_unicode());
-        } else {
+        escape_terminal_character(&mut escaped, character);
+    }
+    escaped
+}
+
+pub(super) fn escape_formatted_diagnostic(text: &str) -> String {
+    let mut escaped = String::with_capacity(text.len());
+    for character in text.chars() {
+        if character == '\n' {
             escaped.push(character);
+        } else {
+            escape_terminal_character(&mut escaped, character);
         }
     }
     escaped
+}
+
+fn escape_terminal_character(escaped: &mut String, character: char) {
+    if character == '\\' {
+        escaped.push_str("\\\\");
+    } else if character.is_control() {
+        escaped.extend(character.escape_debug());
+    } else if is_bidi_control(character) {
+        escaped.extend(character.escape_unicode());
+    } else {
+        escaped.push(character);
+    }
 }
 
 fn is_bidi_control(character: char) -> bool {
@@ -104,9 +122,9 @@ mod tests {
     use super::display_root_path;
 
     #[test]
-    fn escape_control_characters_keeps_paths_on_one_terminal_line() {
+    fn escape_terminal_text_keeps_paths_on_one_terminal_line() {
         assert_eq!(
-            super::escape_control_characters("bad\n\u{1b}[31mname.txt"),
+            super::escape_terminal_text("bad\n\u{1b}[31mname.txt"),
             r"bad\n\u{1b}[31mname.txt"
         );
     }
@@ -114,7 +132,7 @@ mod tests {
     #[test]
     fn escapes_bidirectional_controls_with_one_backslash() {
         assert_eq!(
-            super::escape_control_characters(
+            super::escape_terminal_text(
                 "\u{061c}\u{200e}\u{200f}\u{202a}\u{202b}\u{202c}\u{202d}\u{202e}\u{2066}\u{2067}\u{2068}\u{2069}"
             ),
             r"\u{61c}\u{200e}\u{200f}\u{202a}\u{202b}\u{202c}\u{202d}\u{202e}\u{2066}\u{2067}\u{2068}\u{2069}"
@@ -122,9 +140,43 @@ mod tests {
     }
 
     #[test]
+    fn distinguishes_control_and_bidi_escapes_from_literal_backslash_text() {
+        assert_ne!(
+            super::escape_terminal_text("line\n"),
+            super::escape_terminal_text(r"line\n")
+        );
+        assert_ne!(
+            super::escape_terminal_text("\u{202e}"),
+            super::escape_terminal_text(r"\u{202e}")
+        );
+        assert_eq!(super::escape_terminal_text(r"\u{202e}"), r"\\u{202e}");
+    }
+
+    #[test]
+    fn formatted_diagnostics_keep_formatter_newlines_and_escape_text() {
+        assert_eq!(
+            super::escape_formatted_diagnostic("first\nbad\u{202e}\\name"),
+            "first\nbad\\u{202e}\\\\name"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_root_display_distinguishes_bidi_controls_from_literal_escapes() {
+        let control_path = std::path::Path::new("/tmp/a\u{202e}b");
+        let literal_path = std::path::Path::new(r"/tmp/a\u{202e}b");
+        let control_display = super::escape_terminal_text(&super::display_root_path(control_path));
+        let literal_display = super::escape_terminal_text(&super::display_root_path(literal_path));
+
+        assert_ne!(control_display, literal_display);
+        assert!(control_display.ends_with(r"a\u{202e}b"));
+        assert!(literal_display.ends_with(r"a\\u{202e}b"));
+    }
+
+    #[test]
     fn keeps_joiners_combining_marks_and_variation_selectors() {
         let text = "👩‍💻e\u{301}✈️";
-        assert_eq!(super::escape_control_characters(text), text);
+        assert_eq!(super::escape_terminal_text(text), text);
     }
 
     #[cfg(windows)]
@@ -148,5 +200,62 @@ mod tests {
             display_root_path(std::path::Path::new(special_path)),
             special_path
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_root_display_distinguishes_bidi_controls_from_literal_escapes() {
+        let control_path = std::path::Path::new("S:\\work\\a\u{202e}b");
+        let literal_path = std::path::Path::new(r"S:\work\a\u{202e}b");
+        let control_display = super::escape_terminal_text(&super::display_root_path(control_path));
+        let literal_display = super::escape_terminal_text(&super::display_root_path(literal_path));
+
+        assert_ne!(control_display, literal_display);
+        assert_eq!(control_display, r"S:\\work\\a\u{202e}b");
+        assert_eq!(literal_display, r"S:\\work\\a\\u{202e}b");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_unc_and_extended_roots_distinguish_separator_from_bidi_escape() {
+        let cases = [
+            (
+                "\\\\server\\share\\a\u{202e}b",
+                r"\\server\share\a\u{202e}b",
+                r"\\\\server\\share\\a\u{202e}b",
+                r"\\\\server\\share\\a\\u{202e}b",
+            ),
+            (
+                "\\\\?\\S:\\work\\a\u{202e}b",
+                r"\\?\S:\work\a\u{202e}b",
+                r"S:\\work\\a\u{202e}b",
+                r"S:\\work\\a\\u{202e}b",
+            ),
+            (
+                "\\\\?\\S:\\work.\\a\u{202e}b",
+                r"\\?\S:\work.\a\u{202e}b",
+                r"\\\\?\\S:\\work.\\a\u{202e}b",
+                r"\\\\?\\S:\\work.\\a\\u{202e}b",
+            ),
+            (
+                "\\\\?\\UNC\\server\\share.\\a\u{202e}b",
+                r"\\?\UNC\server\share.\a\u{202e}b",
+                r"\\\\?\\UNC\\server\\share.\\a\u{202e}b",
+                r"\\\\?\\UNC\\server\\share.\\a\\u{202e}b",
+            ),
+            (
+                "\\\\?\\UNC\\server\\share\\a\u{202e}b",
+                r"\\?\UNC\server\share\a\u{202e}b",
+                r"\\\\server\\share\\a\u{202e}b",
+                r"\\\\server\\share\\a\\u{202e}b",
+            ),
+        ];
+        for (control, separated, expected_control, expected_separated) in cases {
+            let display =
+                |path| super::escape_terminal_text(&display_root_path(std::path::Path::new(path)));
+            assert_eq!(display(control), expected_control);
+            assert_eq!(display(separated), expected_separated);
+            assert_ne!(display(control), display(separated));
+        }
     }
 }

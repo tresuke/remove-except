@@ -3,7 +3,7 @@ use std::io::{self, Write};
 use console::style;
 use remove_except::{ItemType, PlannedItem};
 
-use super::{escape_control_characters, tree_item_suffix};
+use super::{escape_terminal_text, tree_item_suffix};
 
 pub(super) fn print_items(
     output: &mut impl Write,
@@ -65,7 +65,7 @@ fn print_tree_items(
             .map(|item| tree_item_suffix(item.item_type()))
             .unwrap_or(if is_directory { "/" } else { "" });
         let is_kept_parent = item.is_none();
-        let display_name = escape_control_characters(&format!("{name}{suffix}"));
+        let display_name = escape_terminal_text(&format!("{name}{suffix}"));
         let display_name = if colors_enabled {
             match item.map(|item| item.item_type()) {
                 Some(ItemType::Directory) => style(display_name).blue().bold().to_string(),

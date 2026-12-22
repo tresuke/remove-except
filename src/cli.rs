@@ -24,6 +24,14 @@ use remove_except::ValidationError;
 use self::error::InputError;
 pub(crate) use self::run::Outcome;
 
+pub(crate) fn sanitize_clap_error(error: clap::Error) -> clap::Error {
+    error::sanitize_clap_error(error)
+}
+
+pub(crate) fn format_anyhow_diagnostic(error: &anyhow::Error) -> String {
+    error::format_anyhow_diagnostic(error)
+}
+
 #[derive(Debug)]
 pub(crate) enum CliError {
     Clap(clap::Error),

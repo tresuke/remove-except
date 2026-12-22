@@ -13,6 +13,7 @@ fn main() -> ExitCode {
         Ok(cli::Outcome::NotExecuted) => ExitCode::from(EXIT_NOT_EXECUTED),
         Err(cli::CliError::Clap(error)) => {
             let exit_code = error.exit_code();
+            let error = cli::sanitize_clap_error(error);
             if let Err(print_error) = error.print() {
                 let _ = writeln!(
                     io::stderr().lock(),
@@ -41,7 +42,8 @@ fn main() -> ExitCode {
 }
 
 fn report_error(error: &anyhow::Error, exit_code: u8) -> ExitCode {
-    match writeln!(io::stderr().lock(), "Error: {error:?}") {
+    let diagnostic = cli::format_anyhow_diagnostic(error);
+    match writeln!(io::stderr().lock(), "Error: {diagnostic}") {
         Ok(()) => ExitCode::from(exit_code),
         Err(_) => ExitCode::from(EXIT_RUNTIME_ERROR),
     }

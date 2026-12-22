@@ -14,7 +14,7 @@ use super::display::{self, PlanRenderOptions};
 use super::input::read_patterns;
 use super::json;
 use super::pager;
-use super::paths::{display_root_path, escape_control_characters, resolve_root};
+use super::paths::{display_root_path, escape_terminal_text, resolve_root};
 use super::safety::{self, SafetyGuardViolation};
 use super::selection;
 
@@ -99,7 +99,7 @@ fn run_with_plan_builder_and_remover(
         };
         eprintln!(
             "WARNING: No items matched the {conditions}. Everything under {} would be removed.",
-            escape_control_characters(&display_root_path(plan.root()))
+            escape_terminal_text(&display_root_path(plan.root()))
         );
     }
 
@@ -141,7 +141,7 @@ fn run_with_plan_builder_and_remover(
         let document = pager::Document {
             text: String::from_utf8(text).context("Human plan is not valid UTF-8")?,
             sections,
-            root: escape_control_characters(&display_root_path(plan.root())),
+            root: escape_terminal_text(&display_root_path(plan.root())),
             status: if plan.delete_roots().is_empty() {
                 "NO REMOVALS"
             } else if args.dry_run {
