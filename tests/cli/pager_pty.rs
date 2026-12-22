@@ -718,6 +718,33 @@ fn pty_colors_viewer_and_recap_but_no_color_keeps_them_plain() {
 }
 
 #[test]
+fn pty_auto_viewer_handles_escaped_path_wrapping_cancel_and_confirmation() {
+    let root = assert_fs::TempDir::new().unwrap();
+    root.child("keep.txt").write_str("keep").unwrap();
+    let name = format!("{}-remove.txt", "\u{202e}".repeat(16));
+    root.child(&name).write_str("remove").unwrap();
+
+    let mut cancelled = Session::start_with_size(root.path(), &["--pager", "auto"], false, 12, 40);
+    cancelled.wait_for("PLAN | lines");
+    cancelled.send(b"\x1b[F");
+    cancelled.wait_for("DELETE | lines");
+    let visible = console::strip_ansi_codes(&cancelled.output);
+    assert!(visible.contains(r"\u{202e}"));
+    assert!(!visible.contains('\u{202e}'));
+    cancelled.send(b"q");
+    cancelled.exit(3);
+    root.child(&name).assert("remove");
+
+    let mut finished = Session::start_with_size(root.path(), &["--pager", "auto"], false, 12, 40);
+    finished.wait_for("PLAN | lines");
+    finished.send(b"c");
+    finished.wait_for("[y/N]");
+    finished.send(b"n\n");
+    finished.exit(3);
+    root.child(&name).assert("remove");
+}
+
+#[test]
 fn pty_recap_color_detection_is_independent_of_stdout() {
     let root = fixture();
     let mut session = Session::start_configured(

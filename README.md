@@ -382,10 +382,10 @@ Preview header example:
 
 ```text
 PREVIEW ONLY  Nothing will be removed
-Root: S:\work\project
+Root: S:\\work\\project
 ```
 
-For human-readable output, ordinary Windows drive and UNC paths omit the `\\?\` prefix. Paths that would become ambiguous in ordinary notation, such as components ending in a space or period, retain the extended form. Control characters and the Unicode bidirectional controls U+061C, U+200E–U+200F, U+202A–U+202E, and U+2066–U+2069 in file names or the processing-directory path are rendered visibly. A bidirectional control is shown with one literal backslash, for example `a\u{202e}b`; JSON continues to contain the original path value. Display formatting does not change the internal path or deletion targets.
+For human-readable output, ordinary Windows drive and UNC paths omit the `\\?\` prefix. Paths that would become ambiguous in ordinary notation, such as components ending in a space or period, retain the extended form. Control characters and the Unicode bidirectional controls U+061C, U+200E–U+200F, U+202A–U+202E, and U+2066–U+2069 are rendered visibly in paths and input-derived diagnostics. A bidirectional control is shown as in `a\u{202e}b`. Literal backslashes are displayed as `\\`, distinguishing escapes from Ubuntu file names containing backslashes; Windows path separators are doubled too. This human-readable notation is not intended for copying as a path. JSON continues to contain the original path value, and display formatting does not change the internal path or deletion targets.
 
 ### Layouts
 

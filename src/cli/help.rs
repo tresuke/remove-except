@@ -1,4 +1,5 @@
 use super::args::Args;
+use super::paths::escape_terminal_text;
 use clap::CommandFactory;
 use clap::builder::styling::{AnsiColor, Styles};
 use std::io::{self, IsTerminal};
@@ -83,7 +84,7 @@ fn wrap_help_text(text: &str, width: usize) -> String {
 
 pub(super) fn help_command(width: usize, bin_name: &str) -> clap::Command {
     let long_about = format!("{HELP_ABOUT}\n\n{HELP_FIRST_USE}");
-    let name = bin_name.to_owned();
+    let name = escape_terminal_text(bin_name);
     let mut command = Args::command().bin_name(name.clone());
     command = command
         .term_width(width)
@@ -198,6 +199,44 @@ pub(super) fn long_help_details() -> clap::builder::StyledStr {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn help_and_usage_escape_invoked_name_once_with_and_without_color() {
+        let name = "tool\n\u{1b}--\u{202e}\\name";
+        let expected = r"tool\n\u{1b}--\u{202e}\\name";
+        for color in [clap::ColorChoice::Never, clap::ColorChoice::Always] {
+            for arguments in [
+                vec!["tool", "-h"],
+                vec!["tool", "--help"],
+                vec!["tool", r"--\u{202e}"],
+                vec!["tool", "--bad\n\u{1b}\u{202e}"],
+            ] {
+                let error = super::help_command(120, name)
+                    .color(color)
+                    .try_get_matches_from(arguments.clone())
+                    .unwrap_err();
+                let error = super::super::error::sanitize_clap_error(error);
+                let styled = error.render();
+                let rendered = if color == clap::ColorChoice::Always {
+                    styled.ansi().to_string()
+                } else {
+                    styled.to_string()
+                };
+                let plain = console::strip_ansi_codes(&rendered);
+                assert!(plain.contains(expected), "{plain:?}");
+                assert!(!plain.contains('\u{202e}'), "{plain:?}");
+                assert!(!plain.contains("tool\n"), "{plain:?}");
+                let is_help = matches!(arguments[1], "-h" | "--help");
+                assert_eq!(error.exit_code(), if is_help { 0 } else { 2 });
+                assert_eq!(error.use_stderr(), !is_help);
+                if color == clap::ColorChoice::Always {
+                    assert!(rendered.contains('\u{1b}'));
+                } else {
+                    assert!(!rendered.contains('\u{1b}'));
+                }
+            }
+        }
+    }
+
     #[test]
     fn help_styles_can_be_forced_for_tty_rendering() {
         let package_name = env!("CARGO_PKG_NAME");

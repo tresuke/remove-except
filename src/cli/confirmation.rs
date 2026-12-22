@@ -1,5 +1,5 @@
 use super::display::write_selection_bounds;
-use super::paths::{display_root_path, escape_control_characters};
+use super::paths::{display_root_path, escape_terminal_text};
 use super::selection::Selection;
 use anyhow::{Context, Result};
 use remove_except::RemovalPlan;
@@ -44,7 +44,7 @@ pub(super) fn write_confirmation_recap_with_selection(
         output,
         "  {} {}",
         bold.apply_to("Root:"),
-        escape_control_characters(&display_root_path(plan.root()))
+        escape_terminal_text(&display_root_path(plan.root()))
     )?;
     write_selection_bounds(output, selection)?;
     writeln!(
@@ -184,7 +184,7 @@ mod tests {
                 assert!(colored.contains("\x1b[1mRoot:\x1b[0m "));
                 assert!(colored.contains(&format!(
                     "Root:\x1b[0m {}\n",
-                    super::escape_control_characters(&super::display_root_path(plan.root()))
+                    super::escape_terminal_text(&super::display_root_path(plan.root()))
                 )));
                 if pattern == "missing" {
                     assert!(colored.contains("\x1b[33m\x1b[1mWARNING:\x1b[0m"));

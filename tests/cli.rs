@@ -4,6 +4,8 @@ use assert_cmd::Command;
 mod completion;
 #[path = "cli/confirmation.rs"]
 mod confirmation;
+#[path = "cli/diagnostics.rs"]
+mod diagnostics;
 #[path = "cli/display.rs"]
 mod display;
 #[path = "cli/json.rs"]

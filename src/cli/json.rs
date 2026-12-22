@@ -1,4 +1,3 @@
-use super::paths::escape_control_characters;
 use super::safety::{GuardSettings, SafetyGuardViolation};
 use super::selection::Selection;
 use anyhow::{Context, Result};
@@ -111,7 +110,7 @@ fn unicode_path(path: &Path) -> Result<&str> {
     path.to_str().with_context(|| {
         format!(
             "Path cannot be represented as Unicode in JSON output; nothing was printed or removed: {}",
-            escape_control_characters(&path.to_string_lossy())
+            path.to_string_lossy()
         )
     })
 }

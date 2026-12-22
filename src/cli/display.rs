@@ -1,6 +1,6 @@
 mod tree;
 
-use super::paths::{display_root_path, escape_control_characters};
+use super::paths::{display_root_path, escape_terminal_text};
 use super::selection::Selection;
 use console::style;
 use remove_except::{ItemType, PlannedItem};
@@ -158,7 +158,7 @@ pub(super) fn render_plan_with_selection(
     writeln!(
         output,
         "Root: {}",
-        escape_control_characters(&display_root_path(plan.root()))
+        escape_terminal_text(&display_root_path(plan.root()))
     )?;
     write_selection_bounds(output, options.selection)?;
     let show_legend = (!options.keep_summary && !plan.keep_items().is_empty())
@@ -325,8 +325,7 @@ fn print_item_section(
             } else {
                 tree_item_suffix(item.item_type())
             };
-            let relative_path =
-                escape_control_characters(&format!("{}{suffix}", item.relative_path()));
+            let relative_path = escape_terminal_text(&format!("{}{suffix}", item.relative_path()));
             writeln!(
                 output,
                 "{}  {}",
@@ -484,6 +483,72 @@ mod tests {
         assert!(output.contains("\u{1b}[36m\u{1b}[1mlink@"));
         assert!(output.contains("\u{1b}[32m\u{1b}[1mkept-parent/"));
         assert!(output.contains("remove.txt"));
+    }
+
+    #[test]
+    fn tree_and_flat_escape_names_before_applying_color() {
+        let temp = assert_fs::TempDir::new().unwrap();
+        temp.child("keep.txt").write_str("keep").unwrap();
+        temp.child("a\u{202e}b/item.txt")
+            .write_str("control")
+            .unwrap();
+        #[cfg(unix)]
+        temp.child(r"a\u{202e}b/item.txt")
+            .write_str("literal")
+            .unwrap();
+        #[cfg(unix)]
+        {
+            temp.child("line\nend").write_str("control").unwrap();
+            temp.child(r"line\nend").write_str("literal").unwrap();
+        }
+        let plan = build_plan(temp.path(), &["keep.txt".to_owned()]).unwrap();
+        let _color_test_guard = ColorTestGuard::enable();
+
+        for flat in [false, true] {
+            for colors_enabled in [false, true] {
+                let options = super::PlanDisplayOptions {
+                    flat,
+                    sort_by_type: false,
+                    direct_match_count: plan.direct_match_count(),
+                    delete_root_count: plan.delete_roots().len(),
+                    colors_enabled,
+                    filtered: false,
+                };
+                let mut output = Vec::new();
+                super::print_item_section(
+                    &mut output,
+                    super::SectionKind::Delete,
+                    plan.delete_items(),
+                    false,
+                    &options,
+                )
+                .unwrap();
+                let output = String::from_utf8(output).unwrap();
+                let plain = console::strip_ansi_codes(&output);
+                assert!(plain.contains(r"a\u{202e}b"), "{plain}");
+                assert!(!plain.contains('\u{202e}'), "{plain}");
+                #[cfg(unix)]
+                {
+                    assert!(plain.contains(r"a\\u{202e}b"), "{plain}");
+                    assert!(plain.contains(r"line\nend"), "{plain}");
+                    assert!(plain.contains(r"line\\nend"), "{plain}");
+                    assert!(!plain.contains("line\nend"), "{plain}");
+                }
+                if colors_enabled {
+                    assert!(
+                        output.contains("\u{1b}[34m\u{1b}[1ma\\u{202e}b"),
+                        "{output:?}"
+                    );
+                    #[cfg(unix)]
+                    assert!(
+                        output.contains("\u{1b}[34m\u{1b}[1ma\\\\u{202e}b"),
+                        "{output:?}"
+                    );
+                } else {
+                    assert!(!output.contains('\u{1b}'));
+                }
+            }
+        }
     }
 
     #[test]
