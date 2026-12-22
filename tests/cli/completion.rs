@@ -54,6 +54,7 @@ fn completion_generation_does_not_read_stdin_or_touch_files() {
         assert_eq!(output.status.code(), Some(code), "{args:?}: {output:?}");
         if code == 0 {
             assert!(output.stdout.starts_with(script_start.as_bytes()));
+            assert!(String::from_utf8_lossy(&output.stdout).contains("--patterns-file"));
             assert!(output.stderr.is_empty());
         } else {
             assert!(output.stdout.is_empty());
@@ -79,6 +80,7 @@ fn completion_is_exclusive_with_execution_arguments() {
         &["--sort-by-type"],
         &["--require-match"],
         &["--max-delete-items", "1"],
+        &["--patterns-file", "keep.txt"],
         &["--modified-since", "2026-01-01"],
         &["--modified-before", "2026-01-01"],
         &["--size-at-least", "0"],

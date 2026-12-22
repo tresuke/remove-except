@@ -109,7 +109,7 @@ cargo install remove-except --version "=$VERSION" --locked
 
 ## Quick Start
 
-The command syntax is `remove-except [OPTIONS] [KEEP_PATTERN]...`. Positional arguments specify paths or glob patterns to keep. Positional and stdin patterns use OR semantics; at least one pattern, modification-time bound, or file-size bound is required.
+The command syntax is `remove-except [OPTIONS] [KEEP_PATTERN]...`. Positional arguments specify paths or glob patterns to keep; patterns may also come from `--patterns-file` or, with `--patterns-from-stdin`, standard input. Patterns from all sources use OR semantics. At least one pattern, modification-time bound, or file-size bound is required.
 
 First, use `--dry-run` without `--summary` to review the displayed processing directory, all kept items, and every deletion target.
 
@@ -141,11 +141,12 @@ This README documents the source in this repository. Published releases and the 
 
 | Option | Description |
 | --- | --- |
-| `[KEEP_PATTERN]...` | Paths or glob patterns to keep, combined with OR. Optional when stdin supplies patterns or a modification-time or file-size bound is supplied. |
+| `[KEEP_PATTERN]...` | Paths or glob patterns to keep, combined with OR. Optional when a pattern file, stdin, or a modification-time or file-size bound is supplied. |
 | `--root <PATH>` | Selects the processing root. Defaults to the current directory when the command starts ([details](#processing-scope-and-paths)). |
 | `-n`, `--dry-run` | Displays kept items and deletion targets without deleting anything ([confirmation flow](#display-and-execution)). |
 | `-f`, `--force` | Skips the confirmation prompt, not validation or safety guards ([confirmation flow](#display-and-execution)). |
-| `--patterns-from-stdin` | Reads keep patterns from standard input, one per line, and combines them with positional patterns using OR semantics ([details](#patterns-from-standard-input)). |
+| `--patterns-from-stdin` | Reads keep patterns from standard input, one per line, and combines them with other patterns using OR semantics ([details](#patterns-from-standard-input)). |
+| `--patterns-file <PATH>` | Reads keep patterns from a regular file; repeatable up to 256 times with a 1 MiB cumulative raw-byte limit ([details](#patterns-from-files)). |
 | `--require-match` | Rejects deletion when no item directly matches all keep conditions ([safety guards](#safety-guards)). |
 | `--max-delete-items <N>` | Limits the number of deletion targets ([safety guards](#safety-guards)). |
 | `--modified-since <DATE_TIME>` | Modification-time lower bound, inclusive ([details](#keeping-by-modification-time)). |
@@ -326,7 +327,7 @@ This example keeps `reports/2025/annual.csv`; `reports/2025/notes.txt` is a dele
 
 By default, the tool recursively processes the current directory from which it was started. Use `--root` to select another processing directory. A relative path supplied to `--root` is resolved from the startup directory. The selected directory itself is never listed or deleted. The filesystem's top-level directory is rejected for safety.
 
-At least one keep pattern, modification-time bound, or file-size bound is required. Patterns are positional arguments or, with `--patterns-from-stdin`, lines read from standard input (see “Pipeline Integration”). With multiple patterns, an item matches if it matches any one of them. Leading or trailing spaces are part of the item name. Quote patterns containing spaces so the shell passes each pattern as one argument.
+At least one keep pattern, modification-time bound, or file-size bound is required. Patterns may be positional arguments, lines from `--patterns-file`, or, with `--patterns-from-stdin`, lines read from standard input (see “Pipeline Integration”). With multiple patterns, an item matches if it matches any one of them. Leading or trailing spaces are part of the item name. Quote patterns containing spaces so the shell passes each pattern as one argument.
 
 Relative patterns are resolved from the selected processing directory. Absolute patterns are accepted only when they are inside that directory. Relative patterns and the portion of an absolute pattern after the matching directory prefix normalize `.` components and repeated separators; the prefix itself is not normalized. On Windows, `\` is converted to the `/` separator before matching. On Ubuntu, `\` is not a separator but a glob escape character. Patterns outside the selected directory, patterns containing `..` as a path component, empty patterns, and ambiguous Windows drive-relative paths (for example, `C:folder`) are errors.
 
@@ -458,7 +459,21 @@ remove-except --pager never keep.txt
 
 ## Pipeline Integration
 
-`--patterns-from-stdin` and `--format json` let you combine the tool with other commands in PowerShell or Bash. Passing patterns through standard input and receiving the plan as JSON can be used separately or together.
+`--patterns-file`, `--patterns-from-stdin`, and `--format json` let you combine the tool with other commands in PowerShell or Bash. Passing patterns through files or standard input and receiving the plan as JSON can be used separately or together.
+
+### Patterns from Files
+
+Specify `--patterns-file <PATH>` one or more times to read keep patterns from files. The limit is 256 file specifications and 1 MiB of cumulative raw file data; BOMs, line endings, and empty lines count toward the byte limit. An empty file is allowed, including when no byte budget remains. Repeating the same path reads it again and counts each time.
+
+```sh
+remove-except --dry-run --patterns-file keep-list.txt
+```
+
+Input paths are resolved from the startup current directory; ambiguous Windows drive-relative paths such as `C:keep.txt` are rejected. Patterns inside the files are interpreted relative to the selected processing directory. Each file uses the same format as standard input: UTF-8, LF or CRLF line endings, one optional leading BOM, completely empty lines ignored, and all other whitespace and `#` characters treated literally. Invalid UTF-8 or NUL characters are rejected with a line number. BOM-less UTF-16 is not detected when its bytes happen to form valid UTF-8. Positional, file, and stdin patterns are combined with OR semantics; JSON lists them in that order, with files in command-line order.
+
+The input must resolve to a regular file. Symlinks and Windows junctions that resolve to regular files are accepted; directories, FIFOs, Windows devices such as `NUL` and `CON`, named pipes, and other special files are rejected. Unix opens with non-blocking flags and validates the opened handle. Windows validates the opened handle type and metadata, but a path replaced between checks, a network filesystem, or a special device can still wait during open; no timeout is provided.
+
+After the plan is displayed, the command warns on stderr if a pattern file's name or resolved target is itself in `delete_items`. Names and resolved targets are checked independently, including a target reached through a link outside the processing directory. These warnings do not keep the file or stop deletion; `--force` can still delete it. Alias detection is best-effort and does not guarantee detection of hard links, bind mounts, Windows short names, or filesystem-specific case rules. Review the warning and the full dry-run before confirming. With the viewer, file summaries and warnings appear after viewing or cancellation; in JSON mode they appear after the JSON object. The first 10 paths and warnings are shown, with omitted counts, and per-input diagnostic text is limited to 200 graphemes and 512 source bytes before escaping.
 
 ### Patterns from Standard Input
 
@@ -469,7 +484,7 @@ With `--patterns-from-stdin`, standard input is read as one pattern per line.
 - Completely empty lines are ignored. A line containing only spaces is treated as a whitespace pattern.
 - There is no comment syntax such as `#`.
 - Each line is interpreted as a path or glob, just like a positional argument, not as a literal file name. When file names printed by another command are passed directly, names containing glob characters (`*`, `?`, `[`, `{`, `}`, and `\` on Ubuntu) may match other items or fail as invalid globs. A directory whose name contains glob characters does not keep its contents. See “Matching and Retention” for escaping and appending `/**`.
-- Positional patterns may be combined with stdin patterns; all patterns use OR semantics. The command fails if no pattern, modification-time bound, or file-size bound remains.
+- Positional and file patterns may be combined with stdin patterns; all patterns use OR semantics. The command fails if no pattern, modification-time bound, or file-size bound remains.
 - NUL-delimited input is not supported. File names containing newlines cannot be passed as patterns.
 - Without a pipe or redirection, you can type patterns in the terminal, one per line. The command writes a note to standard error that it is waiting for input and how to finish. Finish input with Ctrl+D on Ubuntu, or Ctrl+Z followed by Enter on Windows.
 
@@ -578,7 +593,7 @@ When reading JSON in PowerShell, also check that it is decoded as UTF-8. See “
 | --- | --- |
 | `0` | The plan was shown, deletion completed (including when there was nothing to delete), a completion script was generated, or help/version was shown. |
 | `1` | Runtime error, such as a scan, metadata retrieval, time-zone detection or deletion failure, non-Unicode path, viewer/terminal error, or completion script output failure. |
-| `2` | Invalid arguments, standard input, processing directory, patterns, modification times, or file sizes. |
+| `2` | Invalid arguments, standard input or pattern-file input, processing directory, patterns, modification times, or file sizes. |
 | `3` | Nothing was deleted because viewing or confirmation was cancelled, or no terminal was available to confirm. Normal and `--force` safety guard violations also use this code. |
 
 A dry-run guard violation does not itself change the exit code. JSON or successful human output exits `0`; viewer cancellation exits `3`, and viewer startup or terminal errors exit `1`.

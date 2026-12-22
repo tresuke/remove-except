@@ -14,6 +14,8 @@ mod json;
 mod pager;
 #[path = "cli/patterns.rs"]
 mod patterns;
+#[path = "cli/patterns_file.rs"]
+mod patterns_file;
 #[path = "cli/root.rs"]
 mod root;
 #[path = "cli/safety.rs"]

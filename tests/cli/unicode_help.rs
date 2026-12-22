@@ -269,6 +269,7 @@ fn help_documents_pipeline_options_and_exit_codes() {
     let normalized = output.split_whitespace().collect::<Vec<_>>().join(" ");
 
     assert!(output.contains("--patterns-from-stdin"));
+    assert!(output.contains("--patterns-file"));
     assert!(output.contains("--size-at-least <BYTES>"));
     assert!(output.contains("--size-below <BYTES>"));
     assert!(output.contains("--require-match"));
@@ -282,6 +283,8 @@ fn help_documents_pipeline_options_and_exit_codes() {
     assert!(output.contains("A dry-run violation does not itself change the exit code"));
     assert!(normalized.contains("cancellation exits 3"));
     assert!(normalized.contains("viewer startup or terminal errors exit 1"));
+    assert!(normalized.contains("1 MiB raw-byte limit"));
+    assert!(normalized.contains("256 times"));
     assert!(normalized.contains("Pending viewer input is discarded"));
     assert!(normalized.contains("Only newline-terminated y/yes confirms"));
     for code in [
@@ -336,6 +339,11 @@ fn long_help_places_details_with_options_and_has_no_redirected_color() {
     ));
     for (option, next, detail) in [
         ("--patterns-from-stdin", "--modified-since", "UTF-8"),
+        (
+            "--patterns-file",
+            "--modified-since",
+            "1 MiB raw-byte limit",
+        ),
         (
             "--modified-since",
             "--modified-before",
