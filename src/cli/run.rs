@@ -11,7 +11,7 @@ use super::confirmation::{
 };
 use super::deletion;
 use super::display::{self, PlanRenderOptions};
-use super::input::read_patterns;
+use super::input::{self, read_patterns};
 use super::json;
 use super::pager;
 use super::paths::{display_root_path, escape_terminal_text, resolve_root};
@@ -53,9 +53,43 @@ fn run_with_plan_builder_and_remover(
     report_deletion: impl FnMut(&str) -> io::Result<()>,
     remove: impl FnMut(&PlannedItem) -> io::Result<()>,
 ) -> Result<Outcome> {
+    run_with_plan_builder_and_remover_and_file_report(
+        args,
+        build_plan,
+        output,
+        |files, plan| {
+            let mut stderr = io::stderr().lock();
+            input::write_pattern_file_report(&mut stderr, files, plan)
+        },
+        report_deletion,
+        remove,
+    )
+}
+
+fn run_with_plan_builder_and_remover_and_file_report(
+    args: Args,
+    build_plan: impl FnOnce(&Path, &[String], &PlanOptions) -> Result<RemovalPlan>,
+    output: &mut impl Write,
+    mut report_pattern_files: impl FnMut(&[input::PatternFileInfo], &RemovalPlan) -> io::Result<()>,
+    report_deletion: impl FnMut(&str) -> io::Result<()>,
+    remove: impl FnMut(&PlannedItem) -> io::Result<()>,
+) -> Result<Outcome> {
     let json_output = args.format == OutputFormat::Json;
     let selection = selection::resolve(&args)?;
     let mut patterns = args.patterns.clone();
+    let file_patterns_start = patterns.len();
+    let mut pattern_files = Vec::new();
+    let resolved_root = if args.patterns_file.is_empty() {
+        None
+    } else {
+        let current_dir = std::env::current_dir().context("Failed to get current directory")?;
+        let root = resolve_root(&current_dir, args.root.clone())?;
+        let (file_patterns, files) = input::read_pattern_files(&args.patterns_file, &current_dir)?;
+        patterns.extend(file_patterns);
+        pattern_files = files;
+        Some(root)
+    };
+    let file_patterns_end = patterns.len();
     if args.patterns_from_stdin {
         let stdin = io::stdin();
         if stdin.is_terminal() {
@@ -70,9 +104,20 @@ fn run_with_plan_builder_and_remover(
         }
         patterns.extend(read_patterns(stdin.lock())?);
     }
-    let current_dir = std::env::current_dir().context("Failed to get current directory")?;
-    let root = resolve_root(&current_dir, args.root.clone())?;
-    let plan = build_plan(&root, &patterns, &selection.options)?;
+    let root = match resolved_root {
+        Some(root) => root,
+        None => {
+            let current_dir = std::env::current_dir().context("Failed to get current directory")?;
+            resolve_root(&current_dir, args.root.clone())?
+        }
+    };
+    let plan = build_plan(&root, &patterns, &selection.options).map_err(|error| {
+        super::error::limit_file_pattern_error(
+            error,
+            &patterns,
+            file_patterns_start..file_patterns_end,
+        )
+    })?;
     let guard_settings = safety::GuardSettings {
         require_match: args.require_match,
         max_delete_items: args.max_delete_items.first().copied(),
@@ -110,6 +155,7 @@ fn run_with_plan_builder_and_remover(
             output.write_all(json_plan.as_bytes())?;
             output.flush()?;
         }
+        write_pattern_file_activity(&mut report_pattern_files, &pattern_files, &plan)?;
         eprintln!("Deletion rejected by safety guards; nothing was removed.");
         return Ok(Outcome::NotExecuted);
     }
@@ -132,6 +178,7 @@ fn run_with_plan_builder_and_remover(
     };
 
     let mut viewed = false;
+    let mut viewer_cancelled = false;
     if let Some(json_plan) = json_plan {
         output.write_all(json_plan.as_bytes())?;
         output.flush()?;
@@ -170,8 +217,7 @@ fn run_with_plan_builder_and_remover(
                     .context("Failed to display the plan viewer")?
                     == pager::ViewerOutcome::Cancelled
                 {
-                    report_status(output, false, "Aborted.")?;
-                    return Ok(Outcome::NotExecuted);
+                    viewer_cancelled = true;
                 }
             }
             Ok(_) => {
@@ -187,6 +233,12 @@ fn run_with_plan_builder_and_remover(
         }
     } else {
         display::print_plan(output, &plan, &display_options)?;
+    }
+
+    write_pattern_file_activity(&mut report_pattern_files, &pattern_files, &plan)?;
+    if viewer_cancelled {
+        report_status(output, false, "Aborted.")?;
+        return Ok(Outcome::NotExecuted);
     }
 
     if args.dry_run || plan.delete_roots().is_empty() {
@@ -229,6 +281,14 @@ fn run_with_plan_builder_and_remover(
     Ok(Outcome::Completed)
 }
 
+fn write_pattern_file_activity(
+    report: &mut impl FnMut(&[input::PatternFileInfo], &RemovalPlan) -> io::Result<()>,
+    files: &[input::PatternFileInfo],
+    plan: &RemovalPlan,
+) -> Result<()> {
+    report(files, plan).context("Failed to write pattern-file diagnostics")
+}
+
 fn report_safety_guard_violations(violations: &[SafetyGuardViolation]) {
     for violation in violations {
         match violation {
@@ -258,13 +318,31 @@ fn report_status(output: &mut impl Write, json: bool, message: &str) -> io::Resu
 
 #[cfg(test)]
 mod tests {
-    use super::{run_with_plan_builder, run_with_plan_builder_and_remover};
+    use super::{
+        run_with_plan_builder, run_with_plan_builder_and_remover,
+        run_with_plan_builder_and_remover_and_file_report,
+    };
     use crate::cli::args::Args;
     use crate::cli::{CliError, classify_run_error};
     use assert_fs::prelude::*;
     use clap::Parser;
     use remove_except::build_plan_with_options;
+    use std::cell::RefCell;
     use std::io::{self, Write};
+    use std::rc::Rc;
+
+    struct SharedOutput(Rc<RefCell<Vec<u8>>>);
+
+    impl Write for SharedOutput {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.borrow_mut().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
 
     #[test]
     fn invalid_root_stops_all_modes_before_deletion() {
@@ -421,5 +499,106 @@ mod tests {
                 assert_eq!(plan["delete_items"].as_array().unwrap().len(), 1);
             }
         }
+    }
+
+    #[test]
+    fn pattern_file_report_failure_stops_before_deletion() {
+        let temp = assert_fs::TempDir::new().unwrap();
+        temp.child("keep.txt").write_str("keep").unwrap();
+        temp.child("remove.txt").write_str("remove").unwrap();
+        let pattern_file = temp.child("patterns.txt");
+        pattern_file.write_str("keep.txt\n").unwrap();
+        let args = Args::try_parse_from(vec![
+            std::ffi::OsString::from("remove-except"),
+            "--root".into(),
+            temp.path().as_os_str().to_owned(),
+            "--pager".into(),
+            "never".into(),
+            "--force".into(),
+            "--patterns-file".into(),
+            pattern_file.path().as_os_str().to_owned(),
+        ])
+        .unwrap();
+        let mut output = Vec::new();
+        let mut report_called = false;
+        let mut remover_called = false;
+
+        let error = run_with_plan_builder_and_remover_and_file_report(
+            args,
+            build_plan_with_options,
+            &mut output,
+            |files, plan| {
+                report_called = true;
+                assert_eq!(files.len(), 1);
+                assert!(
+                    plan.delete_items()
+                        .iter()
+                        .any(|item| item.relative_path() == "remove.txt")
+                );
+                Err(io::Error::other("injected pattern-file report failure"))
+            },
+            |_| panic!("no deletion status should be written"),
+            |_| {
+                remover_called = true;
+                Ok(())
+            },
+        )
+        .unwrap_err();
+
+        assert!(
+            error
+                .chain()
+                .any(|cause| cause.to_string() == "injected pattern-file report failure")
+        );
+        assert!(report_called);
+        assert!(!remover_called);
+        temp.child("remove.txt").assert("remove");
+    }
+
+    #[test]
+    fn pattern_file_report_follows_json_plan_output() {
+        let temp = assert_fs::TempDir::new().unwrap();
+        temp.child("keep.txt").write_str("keep").unwrap();
+        let pattern_file = temp.child("patterns.txt");
+        pattern_file.write_str("keep.txt\n").unwrap();
+        let args = Args::try_parse_from(vec![
+            std::ffi::OsString::from("remove-except"),
+            "--root".into(),
+            temp.path().as_os_str().to_owned(),
+            "--dry-run".into(),
+            "--format".into(),
+            "json".into(),
+            "--pager".into(),
+            "never".into(),
+            "--patterns-file".into(),
+            pattern_file.path().as_os_str().to_owned(),
+        ])
+        .unwrap();
+        let output = Rc::new(RefCell::new(Vec::new()));
+        let mut output_writer = SharedOutput(Rc::clone(&output));
+        let mut report_called = false;
+
+        let outcome = run_with_plan_builder_and_remover_and_file_report(
+            args,
+            build_plan_with_options,
+            &mut output_writer,
+            |files, _| {
+                report_called = true;
+                assert_eq!(files.len(), 1);
+                let plan: serde_json::Value = serde_json::from_slice(&output.borrow()).unwrap();
+                assert_eq!(plan["schema_version"], 2);
+                assert_eq!(
+                    plan["selection"]["patterns"],
+                    serde_json::json!(["keep.txt"])
+                );
+                Ok(())
+            },
+            |_| panic!("dry-run does not report deletion"),
+            |_| panic!("dry-run does not remove items"),
+        )
+        .unwrap();
+
+        assert_eq!(outcome, super::Outcome::Completed);
+        assert!(report_called);
     }
 }

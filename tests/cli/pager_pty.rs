@@ -537,6 +537,41 @@ fn pty_cancellation_and_dry_run_restore_terminal_without_deleting() {
 }
 
 #[test]
+fn pty_pattern_file_report_follows_viewer_completion_and_cancellation() {
+    for (key, expected) in [(b"c".as_slice(), 0), (b"q".as_slice(), 3)] {
+        let root = fixture();
+        root.child("patterns.txt").write_str("keep.txt\n").unwrap();
+        let mut session = Session::start(
+            root.path(),
+            &[
+                "--dry-run",
+                "--pager",
+                "always",
+                "--patterns-file",
+                "patterns.txt",
+            ],
+            false,
+        );
+        session.wait_for("c finish");
+        session.send(key);
+        session.exit_and_drain(expected);
+
+        let output = console::strip_ansi_codes(&session.output);
+        let viewer_finished = output.rfind("c finish").unwrap();
+        let summary = output.find("Pattern files: 1 file(s)").unwrap();
+        let warning = output.find("WARNING: Pattern file patterns.txt").unwrap();
+        assert!(viewer_finished < summary);
+        assert!(summary < warning);
+        if expected == 3 {
+            let aborted = output.rfind("Aborted.").unwrap();
+            assert!(warning < aborted);
+        }
+        root.child("remove-00.txt").assert("remove");
+        root.child("patterns.txt").assert("keep.txt\n");
+    }
+}
+
+#[test]
 fn pty_dry_run_guard_violation_preserves_viewer_completion_and_cancellation_codes() {
     for (key, expected) in [(b"c".as_slice(), 0), (b"q".as_slice(), 3)] {
         let root = fixture();

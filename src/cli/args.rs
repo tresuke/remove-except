@@ -7,6 +7,8 @@ use super::help::{
     HELP_STYLES, detected_help_width, help_command, invoked_binary_name, long_help_details,
 };
 
+const MAX_PATTERN_FILES: usize = 256;
+
 #[derive(Debug, Parser)]
 #[command(
     version,
@@ -51,13 +53,40 @@ pub(super) struct Args {
             "Also read keep patterns from standard input, one UTF-8 ",
             "pattern per line (LF or CRLF). A leading BOM is removed, ",
             "empty lines are ignored, other whitespace is kept, and # ",
-            "has no special meaning. Invalid UTF-8 or NUL characters ",
-            "(for example, UTF-16 input) are rejected. When confirmation ",
-            "is required, read it from the controlling terminal; without ",
-            "one, nothing is deleted. --force skips confirmation."
+            "has no special meaning. Patterns from arguments, files, and ",
+            "standard input use OR semantics. Invalid UTF-8 or NUL ",
+            "characters (for example, UTF-16 input) are rejected. When ",
+            "confirmation is required, read it from the controlling ",
+            "terminal; without one, nothing is deleted. --force skips ",
+            "confirmation."
         )
     )]
     pub(super) patterns_from_stdin: bool,
+
+    #[arg(
+        long,
+        value_name = "PATH",
+        action = clap::ArgAction::Append,
+        help_heading = "Selection",
+        help = "Read keep patterns from a regular file (repeatable; 1 MiB cumulative limit)",
+        long_help = concat!(
+            "Read keep patterns from a regular file. May be specified up ",
+            "to 256 times; all files share a 1 MiB raw-byte limit. Input ",
+            "is UTF-8, one pattern per line (LF or CRLF). One leading BOM ",
+            "is removed; empty lines are ignored, and other whitespace ",
+            "and # are literal. A missing, inaccessible, or non-regular ",
+            "file, invalid content, or exceeding a limit exits with exit code 2; ",
+            "an I/O failure while reading after opening or inspecting the ",
+            "opened handle exits with exit code 1. ",
+            "Input paths are relative to the startup directory, while patterns ",
+            "are relative to the processing root. Symlinks to regular ",
+            "files are accepted. A warning is shown if the file name or ",
+            "its resolved target is in the deletion plan, but deletion ",
+            "is not prevented. On Windows, opening some replaced, network, ",
+            "or special-device paths may wait; no timeout is provided."
+        )
+    )]
+    pub(super) patterns_file: Vec<PathBuf>,
 
     #[arg(
         long,
@@ -209,6 +238,7 @@ pub(super) struct Args {
     #[arg(
         required_unless_present_any = [
             "patterns_from_stdin",
+            "patterns_file",
             "modified_since",
             "modified_before",
             "size_at_least",
@@ -268,6 +298,12 @@ pub(super) fn parse() -> Result<Args, clap::Error> {
 }
 
 pub(super) fn validate_option_combinations(args: &Args) -> Result<(), clap::Error> {
+    if args.patterns_file.len() > MAX_PATTERN_FILES {
+        return Err(Args::command().error(
+            clap::error::ErrorKind::ArgumentConflict,
+            "--patterns-file can be specified at most 256 times",
+        ));
+    }
     if args.max_delete_items.len() > 1 {
         return Err(Args::command().error(
             clap::error::ErrorKind::ArgumentConflict,

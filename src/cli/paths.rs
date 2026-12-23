@@ -1,6 +1,12 @@
 use super::error::InputError;
 use anyhow::Result;
 use std::path::{Path, PathBuf};
+#[cfg(windows)]
+use unicode_casefold::{Locale, UnicodeCaseFold, Variant};
+use unicode_segmentation::UnicodeSegmentation;
+
+const INPUT_DIAGNOSTIC_MAX_GRAPHEMES: usize = 200;
+const INPUT_DIAGNOSTIC_MAX_BYTES: usize = 512;
 
 pub(super) fn resolve_root(current_dir: &Path, root: Option<PathBuf>) -> Result<PathBuf> {
     let Some(root) = root else {
@@ -22,7 +28,7 @@ pub(super) fn resolve_root(current_dir: &Path, root: Option<PathBuf>) -> Result<
     }
 }
 
-fn is_drive_relative_path(path: &Path) -> bool {
+pub(super) fn is_drive_relative_path(path: &Path) -> bool {
     let path = path.as_os_str().to_string_lossy();
     let bytes = path.as_bytes();
     cfg!(windows)
@@ -73,6 +79,65 @@ pub(super) fn escape_terminal_text(text: &str) -> String {
         escape_terminal_character(&mut escaped, character);
     }
     escaped
+}
+
+pub(super) fn escape_input_diagnostic(text: &str) -> String {
+    escape_terminal_text(&truncate_input_diagnostic(text))
+}
+
+pub(super) fn truncate_input_diagnostic(text: &str) -> String {
+    let mut limited = String::new();
+    let mut graphemes = text.graphemes(true);
+    let mut truncated = false;
+
+    for (count, grapheme) in graphemes.by_ref().enumerate() {
+        if count == INPUT_DIAGNOSTIC_MAX_GRAPHEMES
+            || limited.len().saturating_add(grapheme.len()) > INPUT_DIAGNOSTIC_MAX_BYTES
+        {
+            truncated = true;
+            break;
+        }
+        limited.push_str(grapheme);
+    }
+
+    truncated |= graphemes.next().is_some();
+    if truncated {
+        limited.push_str("...");
+    }
+    limited
+}
+
+pub(super) fn same_path(left: &Path, right: &Path) -> bool {
+    let left = normalize_path_for_comparison(left);
+    let right = normalize_path_for_comparison(right);
+    #[cfg(windows)]
+    {
+        left.case_fold_with(Variant::Simple, Locale::NonTurkic)
+            .eq(right.case_fold_with(Variant::Simple, Locale::NonTurkic))
+    }
+    #[cfg(not(windows))]
+    {
+        left == right
+    }
+}
+
+fn normalize_path_for_comparison(path: &Path) -> String {
+    let path = path.to_string_lossy();
+    #[cfg(windows)]
+    {
+        let path = path.replace('\\', "/");
+        if let Some(unc_path) = path.strip_prefix("//?/UNC/") {
+            return format!("//{unc_path}");
+        }
+        if let Some(path) = path.strip_prefix("//?/") {
+            return path.to_owned();
+        }
+        path
+    }
+    #[cfg(not(windows))]
+    {
+        path.into_owned()
+    }
 }
 
 pub(super) fn escape_formatted_diagnostic(text: &str) -> String {
@@ -177,6 +242,33 @@ mod tests {
     fn keeps_joiners_combining_marks_and_variation_selectors() {
         let text = "👩‍💻e\u{301}✈️";
         assert_eq!(super::escape_terminal_text(text), text);
+    }
+
+    #[test]
+    fn truncates_input_diagnostics_before_escaping_at_grapheme_and_byte_limits() {
+        let grapheme_limited = "a".repeat(201);
+        assert_eq!(
+            super::truncate_input_diagnostic(&grapheme_limited),
+            format!("{}...", "a".repeat(200))
+        );
+
+        let byte_limited = format!("{}tail", "😀".repeat(129));
+        assert_eq!(
+            super::truncate_input_diagnostic(&byte_limited),
+            format!("{}...", "😀".repeat(128))
+        );
+
+        let cluster = "👩‍💻";
+        assert_eq!(
+            super::truncate_input_diagnostic(&format!("{cluster}tail")),
+            format!("{cluster}tail")
+        );
+        let oversized_cluster = format!("a{}\u{301}tail", "\u{301}".repeat(300));
+        assert_eq!(super::truncate_input_diagnostic(&oversized_cluster), "...");
+        assert_eq!(
+            super::escape_input_diagnostic("bad\n\u{202e}"),
+            r"bad\n\u{202e}"
+        );
     }
 
     #[cfg(windows)]
