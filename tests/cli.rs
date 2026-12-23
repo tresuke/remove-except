@@ -27,6 +27,8 @@ mod stdin;
 mod support;
 #[path = "cli/unicode_help.rs"]
 mod unicode_help;
+#[path = "cli/verify_plan.rs"]
+mod verify_plan;
 
 #[test]
 fn unavailable_symlink_fixture_is_fatal_only_when_required() {

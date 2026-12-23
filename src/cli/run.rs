@@ -15,6 +15,7 @@ use super::input::{self, read_patterns};
 use super::json;
 use super::pager;
 use super::paths::{display_root_path, escape_terminal_text, resolve_root};
+use super::plan_verify;
 use super::safety::{self, SafetyGuardViolation};
 use super::selection;
 
@@ -70,7 +71,42 @@ fn run_with_plan_builder_and_remover_and_file_report(
     args: Args,
     build_plan: impl FnOnce(&Path, &[String], &PlanOptions) -> Result<RemovalPlan>,
     output: &mut impl Write,
+    report_pattern_files: impl FnMut(&[input::PatternFileInfo], &RemovalPlan) -> io::Result<()>,
+    report_deletion: impl FnMut(&str) -> io::Result<()>,
+    remove: impl FnMut(&PlannedItem) -> io::Result<()>,
+) -> Result<Outcome> {
+    run_with_plan_builder_and_reports(
+        args,
+        build_plan,
+        output,
+        report_pattern_files,
+        |file, plan| {
+            let mut stderr = io::stderr().lock();
+            input::write_verify_plan_file_warning(&mut stderr, file, plan)
+        },
+        |report| {
+            let mut stderr = io::stderr().lock();
+            stderr.write_all(report.as_bytes())?;
+            stderr.flush()
+        },
+        write_run_notification,
+        report_deletion,
+        remove,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_with_plan_builder_and_reports(
+    args: Args,
+    build_plan: impl FnOnce(&Path, &[String], &PlanOptions) -> Result<RemovalPlan>,
+    output: &mut impl Write,
     mut report_pattern_files: impl FnMut(&[input::PatternFileInfo], &RemovalPlan) -> io::Result<()>,
+    mut report_verify_plan_file: impl FnMut(
+        Option<&input::VerifyPlanFileInfo>,
+        &RemovalPlan,
+    ) -> io::Result<()>,
+    mut report_comparison: impl FnMut(&str) -> io::Result<()>,
+    mut report_notification: impl FnMut(&mut dyn Write, bool, &str) -> io::Result<()>,
     report_deletion: impl FnMut(&str) -> io::Result<()>,
     remove: impl FnMut(&PlannedItem) -> io::Result<()>,
 ) -> Result<Outcome> {
@@ -79,17 +115,38 @@ fn run_with_plan_builder_and_remover_and_file_report(
     let mut patterns = args.patterns.clone();
     let file_patterns_start = patterns.len();
     let mut pattern_files = Vec::new();
-    let resolved_root = if args.patterns_file.is_empty() {
+    let mut startup_directory = None;
+    let resolved_root = if args.patterns_file.is_empty() && args.verify_plan.is_empty() {
         None
     } else {
         let current_dir = std::env::current_dir().context("Failed to get current directory")?;
+        startup_directory = Some(current_dir.clone());
         let root = resolve_root(&current_dir, args.root.clone())?;
-        let (file_patterns, files) = input::read_pattern_files(&args.patterns_file, &current_dir)?;
-        patterns.extend(file_patterns);
-        pattern_files = files;
         Some(root)
     };
+    if !args.patterns_file.is_empty() {
+        let (file_patterns, files) = input::read_pattern_files(
+            &args.patterns_file,
+            startup_directory
+                .as_deref()
+                .expect("pattern files resolve the startup directory"),
+        )?;
+        patterns.extend(file_patterns);
+        pattern_files = files;
+    }
     let file_patterns_end = patterns.len();
+    let verify_plan = if let Some(path) = args.verify_plan.first() {
+        let (bytes, file) = input::read_verify_plan_file(
+            path,
+            startup_directory
+                .as_deref()
+                .expect("--verify-plan resolves the startup directory"),
+        )?;
+        let saved = plan_verify::parse_saved_plan(&bytes)?;
+        Some((saved, file))
+    } else {
+        None
+    };
     if args.patterns_from_stdin {
         let stdin = io::stdin();
         if stdin.is_terminal() {
@@ -118,6 +175,10 @@ fn run_with_plan_builder_and_remover_and_file_report(
             file_patterns_start..file_patterns_end,
         )
     })?;
+    let comparison = verify_plan
+        .as_ref()
+        .map(|(saved, _)| plan_verify::compare(saved, &plan, &patterns, &selection))
+        .transpose()?;
     let guard_settings = safety::GuardSettings {
         require_match: args.require_match,
         max_delete_items: args.max_delete_items.first().copied(),
@@ -156,6 +217,18 @@ fn run_with_plan_builder_and_remover_and_file_report(
             output.flush()?;
         }
         write_pattern_file_activity(&mut report_pattern_files, &pattern_files, &plan)?;
+        report_verify_plan_file(verify_plan.as_ref().map(|(_, file)| file), &plan)
+            .context("Failed to write plan-file diagnostics")?;
+        if let Some(comparison) = &comparison {
+            report_comparison(&comparison.report)
+                .context("Failed to write plan-comparison report")?;
+        }
+        report_run_notification(
+            &mut report_notification,
+            output,
+            json_output,
+            run_notification(&args, &plan, true),
+        )?;
         eprintln!("Deletion rejected by safety guards; nothing was removed.");
         return Ok(Outcome::NotExecuted);
     }
@@ -236,14 +309,41 @@ fn run_with_plan_builder_and_remover_and_file_report(
     }
 
     write_pattern_file_activity(&mut report_pattern_files, &pattern_files, &plan)?;
+    report_verify_plan_file(verify_plan.as_ref().map(|(_, file)| file), &plan)
+        .context("Failed to write plan-file diagnostics")?;
+    if let Some(comparison) = &comparison {
+        report_comparison(&comparison.report).context("Failed to write plan-comparison report")?;
+    }
     if viewer_cancelled {
+        report_run_notification(
+            &mut report_notification,
+            output,
+            json_output,
+            "Status: plan viewing cancelled; no deletion was performed.",
+        )?;
         report_status(output, false, "Aborted.")?;
         return Ok(Outcome::NotExecuted);
     }
 
     if args.dry_run || plan.delete_roots().is_empty() {
+        report_run_notification(
+            &mut report_notification,
+            output,
+            json_output,
+            "Status: plan displayed; no deletion was performed.",
+        )?;
+        if comparison.is_some_and(|comparison| !comparison.matches) {
+            return Ok(Outcome::NotExecuted);
+        }
         return Ok(Outcome::Completed);
     }
+
+    report_run_notification(
+        &mut report_notification,
+        output,
+        json_output,
+        run_notification(&args, &plan, false),
+    )?;
 
     if !args.force {
         let has_summaries = keep_summary || delete_summary;
@@ -287,6 +387,42 @@ fn write_pattern_file_activity(
     plan: &RemovalPlan,
 ) -> Result<()> {
     report(files, plan).context("Failed to write pattern-file diagnostics")
+}
+
+fn run_notification(args: &Args, plan: &RemovalPlan, guard_rejected: bool) -> &'static str {
+    if guard_rejected {
+        "Status: deletion rejected by safety guards; nothing was removed."
+    } else if args.force {
+        "Status: force deletion is starting."
+    } else if plan.delete_roots().is_empty() {
+        "Status: plan displayed; no deletion was performed."
+    } else {
+        "Status: deletion plan is ready; confirmation is next."
+    }
+}
+
+fn report_run_notification(
+    report: &mut impl FnMut(&mut dyn Write, bool, &str) -> io::Result<()>,
+    output: &mut impl Write,
+    json_output: bool,
+    message: &str,
+) -> Result<()> {
+    report(output, json_output, message).context("Failed to write run status notification")
+}
+
+fn write_run_notification(
+    output: &mut dyn Write,
+    json_output: bool,
+    message: &str,
+) -> io::Result<()> {
+    if json_output {
+        let mut stderr = io::stderr().lock();
+        writeln!(stderr, "{message}")?;
+        stderr.flush()
+    } else {
+        writeln!(output, "{message}")?;
+        output.flush()
+    }
 }
 
 fn report_safety_guard_violations(violations: &[SafetyGuardViolation]) {
@@ -600,5 +736,202 @@ mod tests {
 
         assert_eq!(outcome, super::Outcome::Completed);
         assert!(report_called);
+    }
+
+    #[test]
+    fn notification_write_failure_stops_before_force_deletion() {
+        let temp = assert_fs::TempDir::new().unwrap();
+        temp.child("keep.txt").write_str("keep").unwrap();
+        temp.child("remove.txt").write_str("remove").unwrap();
+        let args = Args::try_parse_from(vec![
+            std::ffi::OsString::from("remove-except"),
+            "--root".into(),
+            temp.path().as_os_str().to_owned(),
+            "--pager".into(),
+            "never".into(),
+            "--force".into(),
+            "keep.txt".into(),
+        ])
+        .unwrap();
+        let mut output = Vec::new();
+        let mut remover_called = false;
+        let error = super::run_with_plan_builder_and_reports(
+            args,
+            build_plan_with_options,
+            &mut output,
+            |_, _| Ok(()),
+            |_, _| Ok(()),
+            |_| Ok(()),
+            |_, _, _| Err(io::Error::other("injected notification failure")),
+            |_| Ok(()),
+            |_| {
+                remover_called = true;
+                Ok(())
+            },
+        )
+        .unwrap_err();
+
+        assert!(matches!(classify_run_error(error), CliError::Runtime(_)));
+        assert!(!remover_called);
+        temp.child("remove.txt").assert("remove");
+    }
+
+    #[test]
+    fn completion_message_failure_does_not_undo_completed_deletion() {
+        struct FailOnCompletion(Vec<u8>);
+
+        impl Write for FailOnCompletion {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                if bytes
+                    .windows(b"Removal complete.".len())
+                    .any(|window| window == b"Removal complete.")
+                {
+                    return Err(io::Error::other("injected completion-message failure"));
+                }
+                self.0.extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let temp = assert_fs::TempDir::new().unwrap();
+        temp.child("keep.txt").write_str("keep").unwrap();
+        temp.child("remove.txt").write_str("remove").unwrap();
+        let args = Args::try_parse_from(vec![
+            std::ffi::OsString::from("remove-except"),
+            "--root".into(),
+            temp.path().as_os_str().to_owned(),
+            "--pager".into(),
+            "never".into(),
+            "--force".into(),
+            "keep.txt".into(),
+        ])
+        .unwrap();
+        let mut output = FailOnCompletion(Vec::new());
+        let error = super::run_with_plan_builder_and_reports(
+            args,
+            build_plan_with_options,
+            &mut output,
+            |_, _| Ok(()),
+            |_, _| Ok(()),
+            |_| Ok(()),
+            |_, _, _| Ok(()),
+            |_| Ok(()),
+            |item| std::fs::remove_file(item.path()),
+        )
+        .unwrap_err();
+
+        assert!(
+            error
+                .chain()
+                .any(|cause| cause.to_string() == "injected completion-message failure")
+        );
+        assert!(matches!(classify_run_error(error), CliError::Runtime(_)));
+        assert!(String::from_utf8_lossy(&output.0).contains("remove.txt"));
+        assert!(!temp.path().join("remove.txt").exists());
+    }
+
+    #[test]
+    fn verification_reports_follow_json_plan_and_precede_status() {
+        let temp = assert_fs::TempDir::new().unwrap();
+        let root = temp.child("root");
+        root.create_dir_all().unwrap();
+        root.child("keep.txt").write_str("keep").unwrap();
+        root.child("remove.txt").write_str("remove").unwrap();
+        let root_path = std::fs::canonicalize(root.path()).unwrap();
+        let saved = serde_json::json!({
+            "schema_version": 2,
+            "root": root_path.to_str().unwrap(),
+            "direct_match_count": 1,
+            "selection": {
+                "patterns": ["keep.txt"],
+                "modified_since": null,
+                "modified_before": null,
+                "size_at_least": null,
+                "size_below": null
+            },
+            "keep_items": [{"relative_path": "keep.txt", "type": "file"}],
+            "delete_items": [{"relative_path": "remove.txt", "type": "file"}],
+            "delete_roots": [{"relative_path": "remove.txt", "type": "file"}]
+        });
+        temp.child("saved.json")
+            .write_str(&saved.to_string())
+            .unwrap();
+        let args = Args::try_parse_from(vec![
+            std::ffi::OsString::from("remove-except"),
+            "--root".into(),
+            root_path.as_os_str().to_owned(),
+            "--dry-run".into(),
+            "--format".into(),
+            "json".into(),
+            "--pager".into(),
+            "never".into(),
+            "--verify-plan".into(),
+            temp.path().join("saved.json").as_os_str().to_owned(),
+            "keep.txt".into(),
+        ])
+        .unwrap();
+        let shared_output = Rc::new(RefCell::new(Vec::new()));
+        let mut output_writer = SharedOutput(Rc::clone(&shared_output));
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let pattern_events = Rc::clone(&events);
+        let file_events = Rc::clone(&events);
+        let comparison_events = Rc::clone(&events);
+        let status_events = Rc::clone(&events);
+
+        let outcome =
+            super::run_with_plan_builder_and_reports(
+                args,
+                build_plan_with_options,
+                &mut output_writer,
+                |files, _| {
+                    assert!(files.is_empty());
+                    assert_eq!(
+                        serde_json::from_slice::<serde_json::Value>(&shared_output.borrow())
+                            .unwrap()["schema_version"],
+                        2
+                    );
+                    pattern_events.borrow_mut().push("pattern report");
+                    Ok(())
+                },
+                |file, _| {
+                    assert!(file.is_some());
+                    file_events.borrow_mut().push("plan-file warning");
+                    Ok(())
+                },
+                |report| {
+                    assert!(report.contains("Plan verification: compared fields match."));
+                    comparison_events.borrow_mut().push("comparison");
+                    Ok(())
+                },
+                |_, json, message| {
+                    assert!(json);
+                    assert!(message.contains("no deletion"));
+                    status_events.borrow_mut().push("status");
+                    Ok(())
+                },
+                |_| panic!("dry-run does not report deletion"),
+                |_| panic!("dry-run does not remove items"),
+            )
+            .unwrap();
+
+        assert_eq!(outcome, super::Outcome::Completed);
+        assert_eq!(
+            *events.borrow(),
+            [
+                "pattern report",
+                "plan-file warning",
+                "comparison",
+                "status"
+            ]
+        );
+        let output = shared_output.borrow();
+        let plan: serde_json::Value = serde_json::from_slice(&output).unwrap();
+        assert_eq!(plan["schema_version"], 2);
+        assert!(!String::from_utf8_lossy(&output).contains("Plan verification"));
+        root.child("remove.txt").assert("remove");
     }
 }

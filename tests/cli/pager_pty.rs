@@ -572,6 +572,56 @@ fn pty_pattern_file_report_follows_viewer_completion_and_cancellation() {
 }
 
 #[test]
+fn pty_plan_verification_report_follows_viewer_completion_or_cancellation() {
+    for (saved_pattern, key, expected) in [
+        ("keep.txt", b"c".as_slice(), 0),
+        ("missing.txt", b"c".as_slice(), 3),
+        ("missing.txt", b"q".as_slice(), 3),
+    ] {
+        let root = fixture();
+        let saved_name = format!(
+            "{}-saved-plan.json",
+            root.path().file_name().unwrap().to_string_lossy()
+        );
+        let saved_path = root.path().parent().unwrap().join(saved_name);
+        let saved = std::process::Command::new(env!("CARGO_BIN_EXE_remove-except"))
+            .current_dir(root.path())
+            .args(["--dry-run", "--format", "json", saved_pattern])
+            .output()
+            .unwrap();
+        assert!(saved.status.success());
+        std::fs::write(&saved_path, saved.stdout).unwrap();
+
+        let plan_path = saved_path.to_str().unwrap();
+        let mut session = Session::start(
+            root.path(),
+            &["--dry-run", "--pager", "always", "--verify-plan", plan_path],
+            false,
+        );
+        session.wait_for("c finish");
+        session.send(key);
+        session.exit_and_drain(expected);
+
+        let output = console::strip_ansi_codes(&session.output);
+        let viewer_finished = output.rfind("c finish").unwrap();
+        let verification = output.find("Plan verification:").unwrap();
+        let status_text = if key == b"q" {
+            "Status: plan viewing cancelled; no deletion was performed."
+        } else {
+            "Status: plan displayed; no deletion was performed."
+        };
+        let status = output.find(status_text).unwrap();
+        assert!(viewer_finished < verification);
+        assert!(verification < status);
+        if key == b"q" {
+            assert!(status < output.rfind("Aborted.").unwrap());
+        }
+        std::fs::remove_file(saved_path).unwrap();
+        root.child("remove-00.txt").assert("remove");
+    }
+}
+
+#[test]
 fn pty_dry_run_guard_violation_preserves_viewer_completion_and_cancellation_codes() {
     for (key, expected) in [(b"c".as_slice(), 0), (b"q".as_slice(), 3)] {
         let root = fixture();

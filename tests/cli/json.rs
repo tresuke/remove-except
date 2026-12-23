@@ -144,7 +144,10 @@ fn json_without_deletion_targets_does_not_prompt() {
     let plan = parse_json_stdout(&output);
     assert!(plan["delete_items"].as_array().unwrap().is_empty());
     assert!(plan["delete_roots"].as_array().unwrap().is_empty());
-    assert!(output.stderr.is_empty());
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("Status: plan displayed; no deletion was performed.")
+    );
     temp.child("keep.txt").assert("keep");
 }
 

@@ -1,0 +1,998 @@
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::fmt::Write as _;
+
+use anyhow::{Context, Result};
+use remove_except::{ItemType, PlannedItem, RemovalPlan};
+use serde::de::{self, DeserializeSeed, MapAccess, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer};
+
+use super::error::InputError;
+use super::paths::escape_input_diagnostic;
+use super::selection::Selection;
+
+const SCHEMA_VERSION: u64 = 2;
+const MAX_EXAMPLES: usize = 10;
+
+#[derive(Debug, Deserialize)]
+pub(super) struct SavedPlan {
+    schema_version: u64,
+    root: String,
+    direct_match_count: u64,
+    selection: SavedSelection,
+    keep_items: Vec<SavedItem>,
+    delete_items: Vec<SavedItem>,
+    delete_roots: Vec<SavedItem>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SavedSelection {
+    patterns: Vec<String>,
+    #[serde(deserialize_with = "deserialize_required_nullable")]
+    modified_since: RequiredNullable<String>,
+    #[serde(deserialize_with = "deserialize_required_nullable")]
+    modified_before: RequiredNullable<String>,
+    #[serde(deserialize_with = "deserialize_required_nullable")]
+    size_at_least: RequiredNullable<u64>,
+    #[serde(deserialize_with = "deserialize_required_nullable")]
+    size_below: RequiredNullable<u64>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(transparent)]
+struct RequiredNullable<T>(Option<T>);
+
+fn deserialize_required_nullable<'de, T, D>(
+    deserializer: D,
+) -> std::result::Result<RequiredNullable<T>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: Deserializer<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(RequiredNullable)
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct SavedItem {
+    relative_path: String,
+    #[serde(rename = "type")]
+    item_type: String,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ItemSection {
+    Keep,
+    Delete,
+}
+
+impl ItemSection {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Keep => "KEEP",
+            Self::Delete => "DELETE",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct ItemState {
+    item_type: String,
+    section: ItemSection,
+    is_delete_root: bool,
+}
+
+#[derive(Clone, Copy)]
+enum ChangeCategory {
+    KeepDelete,
+    Type,
+    DeleteRoot,
+    CurrentOnly,
+    SavedOnly,
+}
+
+impl ChangeCategory {
+    fn label(self) -> &'static str {
+        match self {
+            Self::KeepDelete => "keep/delete section changed",
+            Self::Type => "item type changed",
+            Self::DeleteRoot => "delete-root membership changed",
+            Self::CurrentOnly => "current-side only",
+            Self::SavedOnly => "saved-side only",
+        }
+    }
+}
+
+#[derive(Clone)]
+struct ItemChange {
+    path: String,
+    saved: Option<ItemState>,
+    current: Option<ItemState>,
+}
+
+pub(super) struct PlanComparison {
+    pub(super) matches: bool,
+    pub(super) report: String,
+}
+
+pub(super) fn parse_saved_plan(bytes: &[u8]) -> Result<SavedPlan> {
+    check_duplicate_keys(bytes).map_err(|error| invalid_plan_error(&error))?;
+    let plan: SavedPlan =
+        serde_json::from_slice(bytes).map_err(|error| invalid_plan_error(&error))?;
+    if plan.schema_version != SCHEMA_VERSION {
+        return Err(
+            InputError(format!("Plan file schema_version must be {SCHEMA_VERSION}")).into(),
+        );
+    }
+    validate_integrity(&plan)?;
+    Ok(plan)
+}
+
+fn invalid_plan_error(error: &serde_json::Error) -> anyhow::Error {
+    let message = super::paths::truncate_input_diagnostic(&error.to_string());
+    InputError(format!("Plan file is invalid: {message}")).into()
+}
+
+fn validate_integrity(plan: &SavedPlan) -> Result<()> {
+    if plan.root.is_empty() {
+        return Err(InputError("Plan file root must not be empty".to_owned()).into());
+    }
+
+    let keep = unique_item_map(&plan.keep_items, "keep_items")?;
+    let delete = unique_item_map(&plan.delete_items, "delete_items")?;
+    let roots = unique_item_map(&plan.delete_roots, "delete_roots")?;
+
+    if keep.keys().any(|path| delete.contains_key(path)) {
+        return Err(InputError(
+            "Plan file contains an item in both keep_items and delete_items".to_owned(),
+        )
+        .into());
+    }
+    if plan.direct_match_count > plan.keep_items.len() as u64 {
+        return Err(
+            InputError("Plan file direct_match_count exceeds keep_items".to_owned()).into(),
+        );
+    }
+    for (&path, &item_type) in &roots {
+        let Some(delete_type) = delete.get(path) else {
+            return Err(InputError(
+                "Plan file delete_roots contains an item missing from delete_items".to_owned(),
+            )
+            .into());
+        };
+        if delete_type != &item_type {
+            return Err(InputError(
+                "Plan file delete_roots has an item type inconsistent with delete_items".to_owned(),
+            )
+            .into());
+        }
+    }
+    for path in roots.keys() {
+        let mut ancestor = *path;
+        while let Some((parent, _)) = ancestor.rsplit_once('/') {
+            if roots.contains_key(parent) {
+                return Err(InputError(
+                    "Plan file delete_roots contains nested deletion roots".to_owned(),
+                )
+                .into());
+            }
+            ancestor = parent;
+        }
+    }
+    for path in delete.keys() {
+        if has_non_directory_delete_ancestor(path, &delete) {
+            return Err(InputError(
+                "Plan file delete_items contains a descendant of a non-directory item".to_owned(),
+            )
+            .into());
+        }
+        if !roots.contains_key(path) && !has_directory_root_ancestor(path, &roots) {
+            return Err(InputError(
+                "Plan file delete_items contains an item not covered by delete_roots".to_owned(),
+            )
+            .into());
+        }
+    }
+    Ok(())
+}
+
+fn has_directory_root_ancestor(path: &str, roots: &BTreeMap<&str, &str>) -> bool {
+    let mut ancestor = path;
+    while let Some((parent, _)) = ancestor.rsplit_once('/') {
+        if let Some(item_type) = roots.get(parent) {
+            return *item_type == "directory";
+        }
+        ancestor = parent;
+    }
+    false
+}
+
+fn has_non_directory_delete_ancestor(path: &str, delete: &BTreeMap<&str, &str>) -> bool {
+    let mut ancestor = path;
+    while let Some((parent, _)) = ancestor.rsplit_once('/') {
+        if delete
+            .get(parent)
+            .is_some_and(|item_type| *item_type != "directory")
+        {
+            return true;
+        }
+        ancestor = parent;
+    }
+    false
+}
+
+fn unique_item_map<'a>(
+    items: &'a [SavedItem],
+    list_name: &str,
+) -> Result<BTreeMap<&'a str, &'a str>> {
+    let mut result = BTreeMap::new();
+    for item in items {
+        if !matches!(item.item_type.as_str(), "directory" | "file" | "symlink") {
+            return Err(InputError(format!(
+                "Plan file {list_name} contains an unsupported item type"
+            ))
+            .into());
+        }
+        if result
+            .insert(item.relative_path.as_str(), item.item_type.as_str())
+            .is_some()
+        {
+            return Err(InputError(format!(
+                "Plan file {list_name} contains a duplicate relative_path"
+            ))
+            .into());
+        }
+    }
+    Ok(result)
+}
+
+fn check_duplicate_keys(bytes: &[u8]) -> std::result::Result<(), serde_json::Error> {
+    let mut deserializer = serde_json::Deserializer::from_slice(bytes);
+    deserializer.deserialize_any(DuplicateKeyChecker)?;
+    deserializer.end()
+}
+
+#[derive(Clone, Copy)]
+struct DuplicateKeyChecker;
+
+impl<'de> DeserializeSeed<'de> for DuplicateKeyChecker {
+    type Value = ();
+
+    fn deserialize<D>(self, deserializer: D) -> std::result::Result<Self::Value, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        deserializer.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for DuplicateKeyChecker {
+    type Value = ();
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("a JSON value")
+    }
+
+    fn visit_bool<E>(self, _: bool) -> std::result::Result<Self::Value, E> {
+        Ok(())
+    }
+
+    fn visit_i64<E>(self, _: i64) -> std::result::Result<Self::Value, E> {
+        Ok(())
+    }
+
+    fn visit_u64<E>(self, _: u64) -> std::result::Result<Self::Value, E> {
+        Ok(())
+    }
+
+    fn visit_f64<E>(self, _: f64) -> std::result::Result<Self::Value, E> {
+        Ok(())
+    }
+
+    fn visit_str<E>(self, _: &str) -> std::result::Result<Self::Value, E> {
+        Ok(())
+    }
+
+    fn visit_string<E>(self, _: String) -> std::result::Result<Self::Value, E> {
+        Ok(())
+    }
+
+    fn visit_unit<E>(self) -> std::result::Result<Self::Value, E> {
+        Ok(())
+    }
+
+    fn visit_seq<A>(self, mut sequence: A) -> std::result::Result<Self::Value, A::Error>
+    where
+        A: SeqAccess<'de>,
+    {
+        while sequence.next_element_seed(DuplicateKeyChecker)?.is_some() {}
+        Ok(())
+    }
+
+    fn visit_map<A>(self, mut object: A) -> std::result::Result<Self::Value, A::Error>
+    where
+        A: MapAccess<'de>,
+    {
+        let mut keys = HashSet::new();
+        while let Some(key) = object.next_key::<String>()? {
+            if !keys.insert(key) {
+                return Err(de::Error::custom("duplicate object key"));
+            }
+            object.next_value_seed(DuplicateKeyChecker)?;
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn compare(
+    saved: &SavedPlan,
+    current: &RemovalPlan,
+    patterns: &[String],
+    selection: &Selection,
+) -> Result<PlanComparison> {
+    let current_root = current
+        .root()
+        .to_str()
+        .context("Current plan root cannot be represented as Unicode")?;
+    let current_since = selection
+        .modified
+        .since
+        .as_ref()
+        .map(|bound| bound.utc.as_str());
+    let current_before = selection
+        .modified
+        .before
+        .as_ref()
+        .map(|bound| bound.utc.as_str());
+    let current_size_at_least = selection
+        .size_range
+        .as_ref()
+        .and_then(remove_except::SizeRange::at_least);
+    let current_size_below = selection
+        .size_range
+        .as_ref()
+        .and_then(remove_except::SizeRange::below);
+
+    let saved_patterns: BTreeSet<&str> = saved
+        .selection
+        .patterns
+        .iter()
+        .map(String::as_str)
+        .collect();
+    let current_patterns: BTreeSet<&str> = patterns.iter().map(String::as_str).collect();
+    let added_patterns = sorted_difference(&current_patterns, &saved_patterns);
+    let removed_patterns = sorted_difference(&saved_patterns, &current_patterns);
+
+    let mut field_differences = Vec::new();
+    if saved.root != current_root {
+        field_differences.push(format!(
+            "root: saved {}, current {}",
+            escaped(&saved.root),
+            escaped(current_root)
+        ));
+    }
+    if !added_patterns.is_empty() || !removed_patterns.is_empty() {
+        field_differences.push(format!(
+            "patterns: {} added, {} removed",
+            added_patterns.len(),
+            removed_patterns.len()
+        ));
+    }
+    add_option_string_difference(
+        &mut field_differences,
+        "modified_since",
+        saved.selection.modified_since.0.as_deref(),
+        current_since,
+    );
+    add_option_string_difference(
+        &mut field_differences,
+        "modified_before",
+        saved.selection.modified_before.0.as_deref(),
+        current_before,
+    );
+    add_option_u64_difference(
+        &mut field_differences,
+        "size_at_least",
+        saved.selection.size_at_least.0,
+        current_size_at_least,
+    );
+    add_option_u64_difference(
+        &mut field_differences,
+        "size_below",
+        saved.selection.size_below.0,
+        current_size_below,
+    );
+    let current_match_count = current.direct_match_count() as u64;
+    if saved.direct_match_count != current_match_count {
+        field_differences.push(format!(
+            "direct_match_count: saved {}, current {current_match_count}",
+            saved.direct_match_count
+        ));
+    }
+
+    let saved_items = saved_item_states(saved);
+    let current_items = current_item_states(current);
+    let mut paths: BTreeSet<String> = saved_items.keys().cloned().collect();
+    paths.extend(current_items.keys().cloned());
+    let mut paths: Vec<_> = paths.into_iter().collect();
+    paths.sort_by(|left, right| left.as_bytes().cmp(right.as_bytes()));
+
+    let mut changes = Vec::new();
+    for path in paths {
+        let saved_item = saved_items.get(&path).cloned();
+        let current_item = current_items.get(&path).cloned();
+        if let (Some(saved), Some(current)) = (&saved_item, &current_item)
+            && saved.item_type == current.item_type
+            && saved.section == current.section
+            && saved.is_delete_root == current.is_delete_root
+        {
+            continue;
+        }
+        changes.push(ItemChange {
+            path,
+            saved: saved_item,
+            current: current_item,
+        });
+    }
+
+    let mut category_counts = BTreeMap::new();
+    let mut category_examples: BTreeMap<ChangeCategoryKey, Vec<ItemChange>> = BTreeMap::new();
+    for change in &changes {
+        let category = classify_change(change);
+        let key = ChangeCategoryKey::from(category);
+        *category_counts.entry(key).or_insert(0_usize) += 1;
+        category_examples
+            .entry(key)
+            .or_default()
+            .push(change.clone());
+    }
+
+    let new_deletions: Vec<_> = current
+        .delete_items()
+        .iter()
+        .filter(|item| {
+            !saved_items
+                .get(item.relative_path())
+                .is_some_and(|state| state.section == ItemSection::Delete)
+        })
+        .collect();
+    let no_longer_deleted: Vec<_> = saved
+        .delete_items
+        .iter()
+        .filter(|item| {
+            !current_items
+                .get(&item.relative_path)
+                .is_some_and(|state| state.section == ItemSection::Delete)
+        })
+        .collect();
+    let saved_roots: BTreeSet<&str> = saved
+        .delete_roots
+        .iter()
+        .map(|item| item.relative_path.as_str())
+        .collect();
+    let current_roots: BTreeSet<&str> = current
+        .delete_roots()
+        .iter()
+        .map(|item| item.relative_path())
+        .collect();
+    let new_roots = sorted_difference(&current_roots, &saved_roots);
+    let removed_roots = sorted_difference(&saved_roots, &current_roots);
+
+    let mut report = String::new();
+    let matches = field_differences.is_empty() && changes.is_empty();
+    if matches {
+        report.push_str("Plan verification: compared fields match.\n");
+    } else {
+        report.push_str("Plan verification: differences found.\n");
+        if !field_differences.is_empty() {
+            report.push_str("Compared fields:\n");
+            for difference in field_differences {
+                writeln!(report, "  {difference}").expect("writing to a String cannot fail");
+                if difference.starts_with("patterns:") {
+                    write_string_examples(&mut report, "added patterns", &added_patterns);
+                    write_string_examples(&mut report, "removed patterns", &removed_patterns);
+                }
+            }
+        }
+        if !new_deletions.is_empty()
+            || !no_longer_deleted.is_empty()
+            || !new_roots.is_empty()
+            || !removed_roots.is_empty()
+        {
+            report.push_str("Deletion changes:\n");
+            write_new_deletion_examples(&mut report, &new_deletions, &saved_items);
+            writeln!(
+                report,
+                "  deletion targets no longer present: {}",
+                no_longer_deleted.len()
+            )
+            .expect("writing to a String cannot fail");
+            write_string_examples(&mut report, "new delete roots", &new_roots);
+            write_string_examples(&mut report, "delete roots removed", &removed_roots);
+            writeln!(
+                report,
+                "  delete roots: saved {}, current {}",
+                saved.delete_roots.len(),
+                current.delete_roots().len()
+            )
+            .expect("writing to a String cannot fail");
+        }
+        if !changes.is_empty() {
+            report.push_str("Item differences:\n");
+            for category in [
+                ChangeCategoryKey::KeepDelete,
+                ChangeCategoryKey::Type,
+                ChangeCategoryKey::DeleteRoot,
+                ChangeCategoryKey::CurrentOnly,
+                ChangeCategoryKey::SavedOnly,
+            ] {
+                let count = category_counts.get(&category).copied().unwrap_or_default();
+                if count == 0 {
+                    continue;
+                }
+                writeln!(report, "  {}: {count}", category.as_category().label())
+                    .expect("writing to a String cannot fail");
+                if let Some(examples) = category_examples.get(&category) {
+                    write_change_examples(&mut report, category.as_category(), examples);
+                }
+            }
+        }
+    }
+
+    Ok(PlanComparison { matches, report })
+}
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum ChangeCategoryKey {
+    KeepDelete,
+    Type,
+    DeleteRoot,
+    CurrentOnly,
+    SavedOnly,
+}
+
+impl From<ChangeCategory> for ChangeCategoryKey {
+    fn from(category: ChangeCategory) -> Self {
+        match category {
+            ChangeCategory::KeepDelete => Self::KeepDelete,
+            ChangeCategory::Type => Self::Type,
+            ChangeCategory::DeleteRoot => Self::DeleteRoot,
+            ChangeCategory::CurrentOnly => Self::CurrentOnly,
+            ChangeCategory::SavedOnly => Self::SavedOnly,
+        }
+    }
+}
+
+impl ChangeCategoryKey {
+    fn as_category(self) -> ChangeCategory {
+        match self {
+            Self::KeepDelete => ChangeCategory::KeepDelete,
+            Self::Type => ChangeCategory::Type,
+            Self::DeleteRoot => ChangeCategory::DeleteRoot,
+            Self::CurrentOnly => ChangeCategory::CurrentOnly,
+            Self::SavedOnly => ChangeCategory::SavedOnly,
+        }
+    }
+}
+
+fn classify_change(change: &ItemChange) -> ChangeCategory {
+    match (&change.saved, &change.current) {
+        (None, Some(_)) => ChangeCategory::CurrentOnly,
+        (Some(_), None) => ChangeCategory::SavedOnly,
+        (Some(saved), Some(current)) if saved.item_type != current.item_type => {
+            ChangeCategory::Type
+        }
+        (Some(saved), Some(current)) if saved.section != current.section => {
+            ChangeCategory::KeepDelete
+        }
+        (Some(_), Some(_)) => ChangeCategory::DeleteRoot,
+        (None, None) => unreachable!("a changed path must exist in one plan"),
+    }
+}
+
+fn saved_item_states(plan: &SavedPlan) -> BTreeMap<String, ItemState> {
+    let mut result = BTreeMap::new();
+    for item in &plan.keep_items {
+        result.insert(
+            item.relative_path.clone(),
+            ItemState {
+                item_type: item.item_type.clone(),
+                section: ItemSection::Keep,
+                is_delete_root: false,
+            },
+        );
+    }
+    let root_paths: HashSet<&str> = plan
+        .delete_roots
+        .iter()
+        .map(|item| item.relative_path.as_str())
+        .collect();
+    for item in &plan.delete_items {
+        result.insert(
+            item.relative_path.clone(),
+            ItemState {
+                item_type: item.item_type.clone(),
+                section: ItemSection::Delete,
+                is_delete_root: root_paths.contains(item.relative_path.as_str()),
+            },
+        );
+    }
+    result
+}
+
+fn current_item_states(plan: &RemovalPlan) -> BTreeMap<String, ItemState> {
+    let mut result = BTreeMap::new();
+    for item in plan.keep_items() {
+        result.insert(
+            item.relative_path().to_owned(),
+            ItemState {
+                item_type: item_type_name(item.item_type()).to_owned(),
+                section: ItemSection::Keep,
+                is_delete_root: false,
+            },
+        );
+    }
+    let root_paths: HashSet<&str> = plan
+        .delete_roots()
+        .iter()
+        .map(PlannedItem::relative_path)
+        .collect();
+    for item in plan.delete_items() {
+        result.insert(
+            item.relative_path().to_owned(),
+            ItemState {
+                item_type: item_type_name(item.item_type()).to_owned(),
+                section: ItemSection::Delete,
+                is_delete_root: root_paths.contains(item.relative_path()),
+            },
+        );
+    }
+    result
+}
+
+fn item_type_name(item_type: ItemType) -> &'static str {
+    match item_type {
+        ItemType::Directory => "directory",
+        ItemType::File => "file",
+        ItemType::Symlink => "symlink",
+    }
+}
+
+fn add_option_string_difference(
+    differences: &mut Vec<String>,
+    name: &str,
+    saved: Option<&str>,
+    current: Option<&str>,
+) {
+    if saved != current {
+        differences.push(format!(
+            "{name}: saved {}, current {}",
+            format_option_str(saved),
+            format_option_str(current)
+        ));
+    }
+}
+
+fn add_option_u64_difference(
+    differences: &mut Vec<String>,
+    name: &str,
+    saved: Option<u64>,
+    current: Option<u64>,
+) {
+    if saved != current {
+        differences.push(format!(
+            "{name}: saved {}, current {}",
+            format_option_u64(saved),
+            format_option_u64(current)
+        ));
+    }
+}
+
+fn format_option_str(value: Option<&str>) -> String {
+    value.map_or_else(|| "null".to_owned(), escaped)
+}
+
+fn format_option_u64(value: Option<u64>) -> String {
+    value.map_or_else(|| "null".to_owned(), |value| value.to_string())
+}
+
+fn escaped(value: &str) -> String {
+    escape_input_diagnostic(value)
+}
+
+fn sorted_difference(left: &BTreeSet<&str>, right: &BTreeSet<&str>) -> Vec<String> {
+    let mut difference: Vec<_> = left
+        .difference(right)
+        .map(|value| (*value).to_owned())
+        .collect();
+    difference.sort_by(|left, right| left.as_bytes().cmp(right.as_bytes()));
+    difference
+}
+
+fn write_string_examples(report: &mut String, label: &str, values: &[String]) {
+    if values.is_empty() {
+        return;
+    }
+    let count = values.len();
+    let examples = values
+        .iter()
+        .take(MAX_EXAMPLES)
+        .map(|value| escaped(value))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let omitted = count.saturating_sub(MAX_EXAMPLES);
+    writeln!(
+        report,
+        "  {label}: {examples}{}",
+        if omitted > 0 {
+            format!("; {omitted} more")
+        } else {
+            String::new()
+        }
+    )
+    .expect("writing to a String cannot fail");
+}
+
+fn write_new_deletion_examples(
+    report: &mut String,
+    items: &[&PlannedItem],
+    saved: &BTreeMap<String, ItemState>,
+) {
+    if items.is_empty() {
+        return;
+    }
+    writeln!(report, "  newly targeted for deletion: {}", items.len())
+        .expect("writing to a String cannot fail");
+    for item in items.iter().take(MAX_EXAMPLES) {
+        let path = escaped(item.relative_path());
+        let previous = saved.get(item.relative_path());
+        let reason = match previous {
+            Some(previous) if previous.section == ItemSection::Keep => " (KEEP -> DELETE)",
+            Some(_) => "",
+            None => " (current-side only)",
+        };
+        writeln!(
+            report,
+            "    {path} [{}]{reason}",
+            item_type_name(item.item_type())
+        )
+        .expect("writing to a String cannot fail");
+    }
+    write_omitted_count(report, items.len());
+}
+
+fn write_change_examples(report: &mut String, category: ChangeCategory, examples: &[ItemChange]) {
+    for change in examples.iter().take(MAX_EXAMPLES) {
+        let detail = match (&change.saved, &change.current, category) {
+            (Some(saved), Some(current), ChangeCategory::KeepDelete) => {
+                format!("{} -> {}", saved.section.label(), current.section.label())
+            }
+            (Some(saved), Some(current), ChangeCategory::Type) => {
+                format!("{} -> {}", saved.item_type, current.item_type)
+            }
+            (Some(saved), Some(current), ChangeCategory::DeleteRoot) => format!(
+                "{} -> {}",
+                if saved.is_delete_root {
+                    "delete root"
+                } else {
+                    "nested deletion target"
+                },
+                if current.is_delete_root {
+                    "delete root"
+                } else {
+                    "nested deletion target"
+                }
+            ),
+            (None, Some(current), ChangeCategory::CurrentOnly) => {
+                format!("{} [{}]", current.section.label(), current.item_type)
+            }
+            (Some(saved), None, ChangeCategory::SavedOnly) => {
+                format!("{} [{}]", saved.section.label(), saved.item_type)
+            }
+            _ => continue,
+        };
+        writeln!(report, "    {} ({detail})", escaped(&change.path))
+            .expect("writing to a String cannot fail");
+    }
+    write_omitted_count(report, examples.len());
+}
+
+fn write_omitted_count(report: &mut String, total: usize) {
+    let omitted = total.saturating_sub(MAX_EXAMPLES);
+    if omitted > 0 {
+        writeln!(report, "    ... {omitted} more omitted.")
+            .expect("writing to a String cannot fail");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SavedPlan, parse_saved_plan};
+
+    fn valid_plan() -> &'static str {
+        r#"{
+          "schema_version": 2,
+          "root": "/work",
+          "direct_match_count": 1,
+          "selection": {
+            "patterns": ["keep.txt"],
+            "modified_since": null,
+            "modified_before": null,
+            "size_at_least": null,
+            "size_below": null
+          },
+          "keep_items": [{"relative_path":"keep.txt","type":"file"}],
+          "delete_items": [{"relative_path":"remove.txt","type":"file"}],
+          "delete_roots": [{"relative_path":"remove.txt","type":"file"}]
+        }"#
+    }
+
+    #[test]
+    fn rejects_duplicate_keys_inside_unknown_fields_at_any_depth() {
+        let input = valid_plan().replace(
+            "\"keep_items\":",
+            "\"extensions\":{\"nested\":[{\"x\":1,\"x\":2}]},\"keep_items\":",
+        );
+        let error = parse_saved_plan(input.as_bytes()).unwrap_err();
+        assert!(error.to_string().contains("duplicate object key"));
+
+        let input = valid_plan().replace(
+            "\"root\":",
+            "\"guards\":{\"settings\":{\"name\":\"x\",\"name\":\"y\"}},\"root\":",
+        );
+        let error = parse_saved_plan(input.as_bytes()).unwrap_err();
+        assert!(error.to_string().contains("duplicate object key"));
+    }
+
+    #[test]
+    fn accepts_nonduplicated_unknown_fields_but_rejects_unknown_selection_fields() {
+        let input = valid_plan().replace(
+            "\"root\":",
+            "\"extensions\":{\"nested\":[{\"x\":1}]},\"root\":",
+        );
+        parse_saved_plan(input.as_bytes()).unwrap();
+
+        let input =
+            valid_plan().replace("\"patterns\":", "\"future_selection\":true,\"patterns\":");
+        assert!(parse_saved_plan(input.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn requires_nullable_selection_keys_and_checks_collection_integrity() {
+        let missing = valid_plan().replace("\"modified_before\": null,", "");
+        assert!(parse_saved_plan(missing.as_bytes()).is_err());
+
+        let overlap = valid_plan().replace(
+            "\"keep_items\": [{\"relative_path\":\"keep.txt\",\"type\":\"file\"}]",
+            "\"keep_items\": [{\"relative_path\":\"remove.txt\",\"type\":\"file\"}]",
+        );
+        assert!(parse_saved_plan(overlap.as_bytes()).is_err());
+
+        let root_missing = valid_plan().replace(
+            "\"delete_roots\": [{\"relative_path\":\"remove.txt\",\"type\":\"file\"}]",
+            "\"delete_roots\": [{\"relative_path\":\"missing.txt\",\"type\":\"file\"}]",
+        );
+        assert!(parse_saved_plan(root_missing.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn requires_delete_roots_to_cover_deletion_items_without_nesting() {
+        let no_roots = valid_plan().replace(
+            "\"delete_roots\": [{\"relative_path\":\"remove.txt\",\"type\":\"file\"}]",
+            "\"delete_roots\": []",
+        );
+        assert!(parse_saved_plan(no_roots.as_bytes()).is_err());
+
+        let uncovered_item = valid_plan().replace(
+            "\"delete_items\": [{\"relative_path\":\"remove.txt\",\"type\":\"file\"}]",
+            "\"delete_items\": [{\"relative_path\":\"remove.txt\",\"type\":\"file\"},{\"relative_path\":\"other.txt\",\"type\":\"file\"}]",
+        );
+        assert!(parse_saved_plan(uncovered_item.as_bytes()).is_err());
+
+        let nested_roots = valid_plan()
+            .replace(
+                "\"delete_items\": [{\"relative_path\":\"remove.txt\",\"type\":\"file\"}]",
+                "\"delete_items\": [{\"relative_path\":\"dir\",\"type\":\"directory\"},{\"relative_path\":\"dir/child.txt\",\"type\":\"file\"}]",
+            )
+            .replace(
+                "\"delete_roots\": [{\"relative_path\":\"remove.txt\",\"type\":\"file\"}]",
+                "\"delete_roots\": [{\"relative_path\":\"dir\",\"type\":\"directory\"},{\"relative_path\":\"dir/child.txt\",\"type\":\"file\"}]",
+            );
+        assert!(parse_saved_plan(nested_roots.as_bytes()).is_err());
+
+        let valid_directory_root = valid_plan()
+            .replace(
+                "\"delete_items\": [{\"relative_path\":\"remove.txt\",\"type\":\"file\"}]",
+                "\"delete_items\": [{\"relative_path\":\"dir\",\"type\":\"directory\"},{\"relative_path\":\"dir/child.txt\",\"type\":\"file\"}]",
+            )
+            .replace(
+                "\"delete_roots\": [{\"relative_path\":\"remove.txt\",\"type\":\"file\"}]",
+                "\"delete_roots\": [{\"relative_path\":\"dir\",\"type\":\"directory\"}]",
+            );
+        assert!(parse_saved_plan(valid_directory_root.as_bytes()).is_ok());
+
+        let descendant_of_file = valid_plan()
+            .replace(
+                "\"delete_items\": [{\"relative_path\":\"remove.txt\",\"type\":\"file\"}]",
+                "\"delete_items\": [{\"relative_path\":\"remove.txt\",\"type\":\"file\"},{\"relative_path\":\"remove.txt/child.txt\",\"type\":\"file\"}]",
+            );
+        assert!(parse_saved_plan(descendant_of_file.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn rejects_delete_items_nested_beneath_non_directory_items() {
+        let descendant_of_symlink = valid_plan()
+            .replace(
+                "\"delete_items\": [{\"relative_path\":\"remove.txt\",\"type\":\"file\"}]",
+                "\"delete_items\": [{\"relative_path\":\"dir\",\"type\":\"directory\"},{\"relative_path\":\"dir/link\",\"type\":\"symlink\"},{\"relative_path\":\"dir/link/child.txt\",\"type\":\"file\"}]",
+            )
+            .replace(
+                "\"delete_roots\": [{\"relative_path\":\"remove.txt\",\"type\":\"file\"}]",
+                "\"delete_roots\": [{\"relative_path\":\"dir\",\"type\":\"directory\"}]",
+            );
+        assert!(parse_saved_plan(descendant_of_symlink.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn permits_optional_guards_and_unknown_nested_fields() {
+        let input = valid_plan().replace(
+            "\"schema_version\": 2,",
+            "\"schema_version\": 2, \"guards\": {\"future\": [1, 2]},",
+        );
+        let plan: SavedPlan = parse_saved_plan(input.as_bytes()).unwrap();
+        assert_eq!(plan.direct_match_count, 1);
+    }
+
+    #[test]
+    fn rejects_unsupported_schema_and_duplicate_item_paths() {
+        let unsupported = valid_plan().replace("\"schema_version\": 2", "\"schema_version\": 3");
+        assert!(parse_saved_plan(unsupported.as_bytes()).is_err());
+
+        let duplicate = valid_plan().replace(
+            "\"keep_items\": [{\"relative_path\":\"keep.txt\",\"type\":\"file\"}]",
+            "\"keep_items\": [{\"relative_path\":\"keep.txt\",\"type\":\"file\"},{\"relative_path\":\"keep.txt\",\"type\":\"file\"}]",
+        );
+        assert!(parse_saved_plan(duplicate.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn rejects_invalid_required_field_types_and_item_consistency() {
+        for invalid in [
+            valid_plan().replace("\"root\": \"/work\"", "\"root\": null"),
+            valid_plan().replace("\"direct_match_count\": 1", "\"direct_match_count\": -1"),
+            valid_plan().replace("\"direct_match_count\": 1", "\"direct_match_count\": 1.0"),
+            valid_plan().replace("\"patterns\": [\"keep.txt\"]", "\"patterns\": \"keep.txt\""),
+            valid_plan().replace("\"size_at_least\": null", "\"size_at_least\": \"1\""),
+            valid_plan().replace(
+                "\"keep_items\": [{\"relative_path\":\"keep.txt\",\"type\":\"file\"}]",
+                "\"keep_items\": {}",
+            ),
+            valid_plan().replace("\"type\":\"file\"", "\"type\":\"device\""),
+            valid_plan().replace(
+                "\"delete_roots\": [{\"relative_path\":\"remove.txt\",\"type\":\"file\"}]",
+                "\"delete_roots\": [{\"relative_path\":\"remove.txt\",\"type\":\"directory\"}]",
+            ),
+        ] {
+            assert!(parse_saved_plan(invalid.as_bytes()).is_err(), "{invalid}");
+        }
+
+        assert!(parse_saved_plan(b"{").is_err());
+    }
+
+    #[test]
+    #[ignore = "manual typed-plan parser resource measurement"]
+    fn typed_plan_parser_resource_measurement() {
+        let path = std::env::var_os("REMOVE_EXCEPT_VERIFY_PLAN_MEASURE_FILE")
+            .expect("set the plan fixture path for this measurement");
+        let bytes = std::fs::read(path).expect("read the plan fixture");
+        let start = std::time::Instant::now();
+        let plan = parse_saved_plan(&bytes).expect("parse the plan fixture");
+        let elapsed = start.elapsed();
+        eprintln!(
+            "typed parser: {} bytes, {} keep items, {:.3} s",
+            bytes.len(),
+            plan.keep_items.len(),
+            elapsed.as_secs_f64()
+        );
+        std::hint::black_box(plan);
+    }
+}

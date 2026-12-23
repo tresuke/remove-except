@@ -12,6 +12,7 @@ mod input;
 mod json;
 mod pager;
 mod paths;
+mod plan_verify;
 mod run;
 mod safety;
 mod selection;

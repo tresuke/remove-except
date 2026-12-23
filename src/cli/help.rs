@@ -164,6 +164,23 @@ pub(super) fn long_help_details() -> clap::builder::StyledStr {
   A dry-run violation does not itself change the exit code: \
   display or viewer completion exits 0, cancellation exits 3, and \
   viewer startup or terminal errors exit 1. Dry-run never deletes.\n\n\
+{heading}Plan verification:{heading:#}\n\
+  --verify-plan FILE requires --dry-run and may be specified once. \
+  It reads a schema 2 JSON plan (maximum 16 MiB), rejects duplicate \
+  keys at every depth, and compares it with a plan rebuilt from the \
+  current arguments. The saved plan never supplies keep conditions \
+  or deletion paths. Compared fields include root, selection, direct \
+  match count, and plan items; pattern order and duplicates are \
+  ignored, and guard settings are not compared. Results go to stderr; \
+  stdout remains the ordinary plan, including JSON schema 2. A match \
+  exits 0, differences or viewer cancellation exit 3, invalid plan \
+  input exits 2, and output or terminal errors exit 1. Comparison is \
+  not a filesystem snapshot or object-identity guarantee. Do not \
+  redirect stdout to the same file passed to --verify-plan.\n\n\
+  Status notifications follow successful display, safety-guard \
+  rejection, and viewer cancellation. A notification write failure \
+  exits 1; before deletion it prevents confirmation and deletion. A \
+  completion-message failure after deletion cannot undo completed work.\n\n\
 {heading}Output details:{heading:#}\n  - Tree: directories are blue, symlinks cyan, and kept parent \
     directories in the delete tree green when color is enabled. \
     Without color, directories end with /, symlinks with @, and \

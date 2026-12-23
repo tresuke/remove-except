@@ -22,7 +22,10 @@ fn force_guard_violations_reject_without_human_plan_or_deletion() {
         .clone();
 
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(output.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "Status: deletion rejected by safety guards; nothing was removed.\n"
+    );
     assert!(stderr.contains("SAFETY GUARD: --require-match"));
     assert!(stderr.contains("SAFETY GUARD: --max-delete-items"));
     assert!(stderr.contains("Deletion rejected by safety guards; nothing was removed."));
@@ -47,7 +50,10 @@ fn normal_require_match_rejects_before_confirmation_and_viewer() {
             .clone();
 
         let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(output.stdout.is_empty());
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            "Status: deletion rejected by safety guards; nothing was removed.\n"
+        );
         assert!(stderr.contains("SAFETY GUARD: --require-match"));
         assert!(stderr.contains("Deletion rejected by safety guards; nothing was removed."));
         assert!(!stderr.contains("Are you sure"));
