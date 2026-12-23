@@ -3,6 +3,45 @@ use assert_fs::prelude::*;
 use std::time::Duration;
 
 #[test]
+fn pattern_file_invalid_range_output_has_a_bounded_cause() {
+    let temp = assert_fs::TempDir::new().unwrap();
+    let root = temp.child("root");
+    root.create_dir_all().unwrap();
+    let pattern = format!("{}[z-a]", "x".repeat(200));
+    temp.child("patterns.txt").write_str(&pattern).unwrap();
+
+    let output = Command::cargo_bin("remove-except")
+        .unwrap()
+        .current_dir(temp.path())
+        .args([
+            "--root",
+            "root",
+            "--dry-run",
+            "--patterns-file",
+            "patterns.txt",
+        ])
+        .assert()
+        .code(2)
+        .get_output()
+        .clone();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let normalized = stderr.replace("\r\n", "\n");
+
+    assert!(output.stdout.is_empty());
+    assert!(output.stderr.len() <= 300, "{stderr}");
+    assert!(
+        normalized.contains(&format!("Invalid glob pattern: {}...", "x".repeat(200))),
+        "{stderr}"
+    );
+    assert!(
+        normalized.contains("Caused by:\n    invalid range; 'z' > 'a'"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains(&pattern));
+    assert!(!stderr.contains('\u{1b}'));
+}
+
+#[test]
 fn pattern_file_validation_diagnostics_limit_original_input() {
     let temp = assert_fs::TempDir::new().unwrap();
     temp.child("keep.txt").write_str("keep").unwrap();

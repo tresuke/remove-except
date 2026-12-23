@@ -47,6 +47,22 @@ fn read_pattern_files_with_opener(
     startup_directory: &Path,
     mut open: impl FnMut(&Path) -> io::Result<File>,
 ) -> Result<(Vec<String>, Vec<PatternFileInfo>)> {
+    read_pattern_files_with_hooks(
+        paths,
+        startup_directory,
+        &mut open,
+        opened_file_is_regular,
+        read_pattern_file_bytes,
+    )
+}
+
+fn read_pattern_files_with_hooks(
+    paths: &[PathBuf],
+    startup_directory: &Path,
+    mut open: impl FnMut(&Path) -> io::Result<File>,
+    mut validate_opened_file: impl FnMut(&File) -> io::Result<bool>,
+    mut read_file: impl FnMut(File, usize, &str) -> Result<Vec<u8>>,
+) -> Result<(Vec<String>, Vec<PatternFileInfo>)> {
     let mut remaining = MAX_PATTERN_FILE_BYTES;
     let mut patterns = Vec::new();
     let mut files = Vec::with_capacity(paths.len());
@@ -81,7 +97,7 @@ fn read_pattern_files_with_opener(
                 "Pattern file {displayed_path} cannot be opened: {error}"
             ))
         })?;
-        if !opened_file_is_regular(&file)
+        if !validate_opened_file(&file)
             .with_context(|| format!("Failed to inspect opened pattern file {displayed_path}"))?
         {
             return Err(InputError(format!(
@@ -91,7 +107,7 @@ fn read_pattern_files_with_opener(
         }
 
         let (name_path, resolved_path) = path_aliases(&absolute_path);
-        let bytes = read_pattern_file_bytes(file, remaining, &displayed_path)?;
+        let bytes = read_file(file, remaining, &displayed_path)?;
         if bytes.len() > remaining {
             return Err(InputError(format!(
                 "Pattern files exceed the cumulative 1 MiB limit at {displayed_path}"
@@ -186,20 +202,29 @@ fn open_input_file(path: &Path) -> io::Result<File> {
     }
 }
 
+#[cfg(windows)]
 fn opened_file_is_regular(file: &File) -> io::Result<bool> {
-    let metadata = file.metadata()?;
-    #[cfg(windows)]
-    {
-        use std::os::windows::io::AsRawHandle;
-        use windows_sys::Win32::Storage::FileSystem::{FILE_TYPE_DISK, GetFileType};
+    use windows_sys::Win32::Storage::FileSystem::GetFileType;
 
-        let file_type = unsafe { GetFileType(file.as_raw_handle()) };
-        Ok(file_type == FILE_TYPE_DISK && metadata.is_file())
-    }
-    #[cfg(not(windows))]
-    {
-        Ok(metadata.is_file())
-    }
+    opened_file_is_regular_with_file_type(file, |handle| unsafe { GetFileType(handle) })
+}
+
+#[cfg(windows)]
+fn opened_file_is_regular_with_file_type(
+    file: &File,
+    get_file_type: impl FnOnce(std::os::windows::io::RawHandle) -> u32,
+) -> io::Result<bool> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::FILE_TYPE_DISK;
+
+    let metadata = file.metadata()?;
+    let file_type = get_file_type(file.as_raw_handle());
+    Ok(file_type == FILE_TYPE_DISK && metadata.is_file())
+}
+
+#[cfg(unix)]
+fn opened_file_is_regular(file: &File) -> io::Result<bool> {
+    Ok(file.metadata()?.is_file())
 }
 
 pub(super) fn write_pattern_file_report(
@@ -294,8 +319,8 @@ mod tests {
     use super::super::error::InputError;
     use super::{
         MAX_PATTERN_FILE_BYTES, open_input_file, opened_file_is_regular, read_pattern_file_bytes,
-        read_pattern_files, read_pattern_files_with_opener, read_patterns,
-        write_pattern_file_report,
+        read_pattern_files, read_pattern_files_with_hooks, read_pattern_files_with_opener,
+        read_patterns, write_pattern_file_report,
     };
     use assert_fs::prelude::*;
     use remove_except::build_plan;
@@ -330,13 +355,50 @@ mod tests {
         assert!(opened_file_is_regular(&open_input_file(file.path()).unwrap()).unwrap());
     }
 
-    #[cfg(any(unix, windows))]
+    #[cfg(unix)]
     #[test]
     fn opened_handle_validation_rejects_special_files() {
         let temp = assert_fs::TempDir::new().unwrap();
         let special = special_file(&temp);
         let file = open_input_file(&special).unwrap();
         assert!(!matches!(opened_file_is_regular(&file), Ok(true)));
+    }
+
+    #[test]
+    fn pattern_file_reading_does_not_read_when_final_validation_fails() {
+        let temp = assert_fs::TempDir::new().unwrap();
+        temp.child("regular.txt").write_str("keep\n").unwrap();
+        let mut read_attempted = false;
+        let error = read_pattern_files_with_hooks(
+            &[PathBuf::from("regular.txt")],
+            temp.path(),
+            open_input_file,
+            |_| Ok(false),
+            |_, _, _| {
+                read_attempted = true;
+                Ok(Vec::new())
+            },
+        )
+        .unwrap_err();
+        assert!(error.downcast_ref::<InputError>().is_some());
+        assert!(!read_attempted);
+    }
+
+    #[test]
+    fn pattern_file_reading_accepts_a_regular_opened_file() {
+        let temp = assert_fs::TempDir::new().unwrap();
+        temp.child("patterns.txt").write_str("keep.txt\n").unwrap();
+
+        let (patterns, files) = read_pattern_files_with_opener(
+            &[PathBuf::from("patterns.txt")],
+            temp.path(),
+            open_input_file,
+        )
+        .unwrap();
+
+        assert_eq!(patterns, ["keep.txt"]);
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].pattern_count, 1);
     }
 
     #[cfg(any(unix, windows))]
@@ -359,6 +421,37 @@ mod tests {
                     .to_string()
                     .contains("Failed to inspect opened pattern file")
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_non_disk_file_type_is_rejected_after_regular_metadata_passes() {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_TYPE_CHAR, FILE_TYPE_DISK, GetFileType,
+        };
+
+        let temp = assert_fs::TempDir::new().unwrap();
+        let file = temp.child("regular.txt");
+        file.write_str("keep\n").unwrap();
+        let opened = open_input_file(file.path()).unwrap();
+
+        assert!(opened.metadata().unwrap().is_file());
+        assert_eq!(
+            unsafe { GetFileType(opened.as_raw_handle()) },
+            FILE_TYPE_DISK
+        );
+        assert!(opened_file_is_regular(&opened).unwrap());
+
+        let mut queried = false;
+        let is_regular = super::opened_file_is_regular_with_file_type(&opened, |handle| {
+            queried = true;
+            assert_eq!(handle, opened.as_raw_handle());
+            FILE_TYPE_CHAR
+        })
+        .unwrap();
+        assert!(queried);
+        assert!(!is_regular);
     }
 
     #[cfg(unix)]

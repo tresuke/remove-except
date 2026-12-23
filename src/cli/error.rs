@@ -29,6 +29,17 @@ impl fmt::Display for FilePatternDiagnostic {
     }
 }
 
+fn bounded_file_pattern_diagnostic(
+    prefix: &str,
+    pattern: &str,
+    cause: Option<&str>,
+) -> FilePatternDiagnostic {
+    FilePatternDiagnostic {
+        message: format!("{prefix}{}", truncate_input_diagnostic(pattern)),
+        cause: cause.map(truncate_input_diagnostic),
+    }
+}
+
 pub(super) fn limit_file_pattern_error(
     error: Error,
     patterns: &[String],
@@ -61,11 +72,12 @@ pub(super) fn limit_file_pattern_error(
     }
     let cause = error
         .downcast_ref::<globset::Error>()
-        .map(|glob| truncate_input_diagnostic(&glob.kind().to_string()));
-    error.context(FilePatternDiagnostic {
-        message: format!("{prefix}{limited}"),
-        cause,
-    })
+        .map(|glob| glob.kind().to_string());
+    error.context(bounded_file_pattern_diagnostic(
+        prefix,
+        pattern,
+        cause.as_deref(),
+    ))
 }
 
 pub(super) fn sanitize_clap_error(mut error: clap::Error) -> clap::Error {
@@ -178,7 +190,8 @@ pub(super) fn format_anyhow_diagnostic(error: &Error) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::format_anyhow_diagnostic;
+    use super::{bounded_file_pattern_diagnostic, format_anyhow_diagnostic};
+    use unicode_segmentation::UnicodeSegmentation;
 
     #[test]
     fn formats_error_chain_without_raw_input_controls() {
@@ -210,6 +223,73 @@ mod tests {
         let diagnostic = format_anyhow_diagnostic(&error);
 
         assert!(diagnostic.starts_with("top-level error\n\nCaused by:\n    source error"));
+    }
+
+    #[test]
+    fn bounds_long_file_pattern_diagnostics_before_escaping() {
+        let pattern = format!("{}tail", "x".repeat(200));
+        let cause = "y".repeat(201);
+        let diagnostic =
+            bounded_file_pattern_diagnostic("Invalid glob pattern: ", &pattern, Some(&cause));
+
+        assert_eq!(
+            diagnostic.message,
+            format!("Invalid glob pattern: {}...", "x".repeat(200))
+        );
+        let limited_cause = diagnostic.cause.as_deref().unwrap();
+        assert_eq!(limited_cause, format!("{}...", "y".repeat(200)));
+        let retained = limited_cause.strip_suffix("...").unwrap();
+        assert_eq!(retained.graphemes(true).count(), 200);
+        assert!(retained.len() <= 512);
+
+        let error = anyhow::anyhow!("underlying error").context(diagnostic);
+        let formatted = format_anyhow_diagnostic(&error);
+        assert!(formatted.contains(&format!("Caused by:\n    {}...", "y".repeat(200))));
+        assert!(formatted.len() < 1_000);
+    }
+
+    #[test]
+    fn bounds_long_unicode_causes_on_grapheme_and_byte_boundaries() {
+        let pattern = "x".repeat(201);
+
+        let emoji_cause = "😀".repeat(129);
+        let emoji_diagnostic = bounded_file_pattern_diagnostic("", &pattern, Some(&emoji_cause));
+        let retained_emoji = emoji_diagnostic
+            .cause
+            .as_deref()
+            .unwrap()
+            .strip_suffix("...")
+            .unwrap();
+        assert_eq!(retained_emoji, "😀".repeat(128));
+        assert_eq!(retained_emoji.len(), 512);
+
+        let cluster = "e\u{301}";
+        let combining_cause = cluster.repeat(201);
+        let combining_diagnostic =
+            bounded_file_pattern_diagnostic("", &pattern, Some(&combining_cause));
+        let retained_combining = combining_diagnostic
+            .cause
+            .as_deref()
+            .unwrap()
+            .strip_suffix("...")
+            .unwrap();
+        assert_eq!(retained_combining, cluster.repeat(170));
+        assert_eq!(retained_combining.graphemes(true).count(), 170);
+        assert!(retained_combining.len() <= 512);
+    }
+
+    #[test]
+    fn escapes_bidi_controls_and_newlines_in_a_bounded_cause() {
+        let pattern = "x".repeat(201);
+        let cause = format!("\u{202e}\n{}", "e\u{301}".repeat(200));
+        let diagnostic = bounded_file_pattern_diagnostic("", &pattern, Some(&cause));
+
+        let error = anyhow::anyhow!("underlying error").context(diagnostic);
+        let formatted = format_anyhow_diagnostic(&error);
+        let formatted_cause = formatted.split_once("Caused by:\n    ").unwrap().1;
+        assert!(formatted_cause.starts_with(r"\u{202e}\n"));
+        assert!(!formatted_cause.contains('\u{202e}'));
+        assert!(!formatted_cause.contains("\n"));
     }
 
     #[test]
