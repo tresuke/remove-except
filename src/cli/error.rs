@@ -3,7 +3,7 @@ use std::fmt;
 use anyhow::Error;
 use clap::error::ContextValue;
 
-use super::paths::{escape_formatted_diagnostic, escape_terminal_text};
+use super::paths::{escape_formatted_diagnostic, escape_terminal_text, truncate_input_diagnostic};
 
 /// Invalid command-line input detected by the CLI rather than the library.
 #[derive(Debug)]
@@ -16,6 +16,57 @@ impl fmt::Display for InputError {
 }
 
 impl std::error::Error for InputError {}
+
+#[derive(Debug)]
+struct FilePatternDiagnostic {
+    message: String,
+    cause: Option<String>,
+}
+
+impl fmt::Display for FilePatternDiagnostic {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.message)
+    }
+}
+
+pub(super) fn limit_file_pattern_error(
+    error: Error,
+    patterns: &[String],
+    file_range: std::ops::Range<usize>,
+) -> Error {
+    let Some(validation) = error.downcast_ref::<remove_except::ValidationError>() else {
+        return error;
+    };
+    let message = validation.to_string();
+    let Some((prefix, pattern)) = [
+        "Parent directory traversal is not allowed in pattern: ",
+        "Invalid glob pattern: ",
+        "Drive-relative patterns are not supported: ",
+        "Absolute pattern is outside the processing root: ",
+    ]
+    .into_iter()
+    .find_map(|prefix| {
+        message
+            .strip_prefix(prefix)
+            .map(|pattern| (prefix, pattern))
+    }) else {
+        return error;
+    };
+    let Some(index) = patterns.iter().position(|candidate| candidate == pattern) else {
+        return error;
+    };
+    let limited = truncate_input_diagnostic(pattern);
+    if !file_range.contains(&index) || limited == pattern {
+        return error;
+    }
+    let cause = error
+        .downcast_ref::<globset::Error>()
+        .map(|glob| truncate_input_diagnostic(&glob.kind().to_string()));
+    error.context(FilePatternDiagnostic {
+        message: format!("{prefix}{limited}"),
+        cause,
+    })
+}
 
 pub(super) fn sanitize_clap_error(mut error: clap::Error) -> clap::Error {
     let contexts: Vec<_> = error
@@ -82,6 +133,14 @@ fn sanitize_styled_text(
 }
 
 pub(super) fn format_anyhow_diagnostic(error: &Error) -> String {
+    if let Some(diagnostic) = error.downcast_ref::<FilePatternDiagnostic>() {
+        let mut formatted = escape_terminal_text(&diagnostic.message);
+        if let Some(cause) = &diagnostic.cause {
+            formatted.push_str("\n\nCaused by:\n    ");
+            formatted.push_str(&escape_terminal_text(cause));
+        }
+        return formatted;
+    }
     let mut causes = error.chain();
     let message = causes.next().expect("anyhow errors always have a message");
     let mut formatted = escape_terminal_text(&message.to_string());

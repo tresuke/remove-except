@@ -3,6 +3,174 @@ use assert_fs::prelude::*;
 use std::time::Duration;
 
 #[test]
+fn pattern_file_validation_diagnostics_limit_original_input() {
+    let temp = assert_fs::TempDir::new().unwrap();
+    temp.child("keep.txt").write_str("keep").unwrap();
+    let prefix = "x".repeat(200);
+    for suffix in ["/../secret-tail", "[secret-tail"] {
+        let pattern = format!("{prefix}extra{suffix}");
+        temp.child("patterns.txt").write_str(&pattern).unwrap();
+        let output = Command::cargo_bin("remove-except")
+            .unwrap()
+            .current_dir(temp.path())
+            .args(["--force", "--patterns-file", "patterns.txt"])
+            .assert()
+            .code(2)
+            .get_output()
+            .clone();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(&format!("{prefix}...")), "{stderr}");
+        assert!(!stderr.contains("secret-tail"), "{stderr}");
+        assert!(output.stdout.is_empty());
+        temp.child("keep.txt").assert("keep");
+    }
+}
+
+#[test]
+fn pattern_file_diagnostics_preserve_graphemes_and_other_sources() {
+    let temp = assert_fs::TempDir::new().unwrap();
+    let pattern = format!("{}extra/..", "😀".repeat(128));
+    temp.child("patterns.txt").write_str(&pattern).unwrap();
+    let output = Command::cargo_bin("remove-except")
+        .unwrap()
+        .current_dir(temp.path())
+        .args(["--dry-run", "--patterns-file", "patterns.txt"])
+        .assert()
+        .code(2)
+        .get_output()
+        .clone();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains(&format!("{}...", "😀".repeat(128))));
+    assert!(!stderr.contains("extra"));
+
+    for stdin in [false, true] {
+        let mut command = Command::cargo_bin("remove-except").unwrap();
+        command.current_dir(temp.path()).arg("--dry-run");
+        if stdin {
+            command
+                .arg("--patterns-from-stdin")
+                .write_stdin(pattern.as_str());
+        } else {
+            command.arg(&pattern);
+        }
+        let output = command.assert().code(2).get_output().clone();
+        assert!(String::from_utf8_lossy(&output.stderr).contains(&pattern));
+    }
+}
+
+#[test]
+fn pattern_file_diagnostics_limit_absolute_and_drive_relative_patterns() {
+    let temp = assert_fs::TempDir::new().unwrap();
+    temp.child("root").create_dir_all().unwrap();
+    let absolute = temp.path().join(format!("{}tail", "x".repeat(220)));
+    let cases = vec![absolute.to_str().unwrap().to_owned()];
+    #[cfg(windows)]
+    let cases = {
+        let mut cases = cases;
+        cases.push(format!("C:{}tail", "x".repeat(220)));
+        cases
+    };
+
+    for pattern in cases {
+        temp.child("patterns.txt").write_str(&pattern).unwrap();
+        let output = Command::cargo_bin("remove-except")
+            .unwrap()
+            .current_dir(temp.path())
+            .args([
+                "--root",
+                "root",
+                "--dry-run",
+                "--patterns-file",
+                "patterns.txt",
+            ])
+            .assert()
+            .code(2)
+            .get_output()
+            .clone();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("..."), "{stderr}");
+        assert!(!stderr.contains("tail"), "{stderr}");
+        assert!(output.stdout.is_empty());
+    }
+}
+
+#[test]
+fn identical_positional_error_is_not_treated_as_file_input() {
+    let temp = assert_fs::TempDir::new().unwrap();
+    let pattern = format!("{}/..", "x".repeat(220));
+    temp.child("patterns.txt").write_str(&pattern).unwrap();
+    let output = Command::cargo_bin("remove-except")
+        .unwrap()
+        .current_dir(temp.path())
+        .args(["--dry-run", "--patterns-file", "patterns.txt", &pattern])
+        .assert()
+        .code(2)
+        .get_output()
+        .clone();
+    assert!(String::from_utf8_lossy(&output.stderr).contains(&pattern));
+}
+
+#[test]
+fn pattern_file_and_positional_inputs_produce_the_same_plan() {
+    let temp = assert_fs::TempDir::new().unwrap();
+    let root = temp.child("root");
+    root.create_dir_all().unwrap();
+    root.child("keep.txt").write_str("keep").unwrap();
+    root.child("remove.txt").write_str("remove").unwrap();
+    temp.child("patterns.txt").write_str("keep.txt\n").unwrap();
+    let run = |args: &[&str]| {
+        Command::cargo_bin("remove-except")
+            .unwrap()
+            .current_dir(temp.path())
+            .args(["--root", "root", "--dry-run", "--format", "json"])
+            .args(args)
+            .assert()
+            .success()
+            .get_output()
+            .clone()
+    };
+    let positional = parse_json_stdout(&run(&["keep.txt"]));
+    let file = parse_json_stdout(&run(&["--patterns-file", "patterns.txt"]));
+    assert_eq!(positional, file);
+    root.child("remove.txt").assert("remove");
+}
+
+#[test]
+fn pattern_file_help_and_readmes_describe_io_classification() {
+    let output = Command::cargo_bin("remove-except")
+        .unwrap()
+        .arg("--help")
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let help = String::from_utf8(output).unwrap();
+    let details = help
+        .split_once("--patterns-file")
+        .unwrap()
+        .1
+        .split_once("--modified-since")
+        .unwrap()
+        .0
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    for expected in ["UTF-8", "LF or CRLF", "exit code 2", "exit code 1"] {
+        assert!(details.contains(expected), "{expected}: {details}");
+    }
+    let english = include_str!("../../README.md");
+    let japanese = include_str!("../../README.ja.md");
+    assert!(english.contains("reading after opening exits with code 1"));
+    assert!(
+        english
+            .contains("cannot be opened or is not a regular file, the command exits with code 2")
+    );
+    assert!(japanese.contains("開いた後の読み取りI/Oエラーは終了コード1"));
+    assert!(japanese.contains("開けない場合や通常ファイルでない場合は終了コード2"));
+}
+
+#[test]
 fn pattern_files_combine_with_arguments_and_stdin_in_defined_order() {
     let temp = assert_fs::TempDir::new().unwrap();
     let root = temp.child("root");

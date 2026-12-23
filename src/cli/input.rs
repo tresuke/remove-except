@@ -39,6 +39,14 @@ pub(super) fn read_pattern_files(
     paths: &[PathBuf],
     startup_directory: &Path,
 ) -> Result<(Vec<String>, Vec<PatternFileInfo>)> {
+    read_pattern_files_with_opener(paths, startup_directory, open_input_file)
+}
+
+fn read_pattern_files_with_opener(
+    paths: &[PathBuf],
+    startup_directory: &Path,
+    mut open: impl FnMut(&Path) -> io::Result<File>,
+) -> Result<(Vec<String>, Vec<PatternFileInfo>)> {
     let mut remaining = MAX_PATTERN_FILE_BYTES;
     let mut patterns = Vec::new();
     let mut files = Vec::with_capacity(paths.len());
@@ -68,7 +76,7 @@ pub(super) fn read_pattern_files(
             .into());
         }
 
-        let file = open_input_file(&absolute_path).map_err(|error| {
+        let file = open(&absolute_path).map_err(|error| {
             InputError(format!(
                 "Pattern file {displayed_path} cannot be opened: {error}"
             ))
@@ -83,10 +91,7 @@ pub(super) fn read_pattern_files(
         }
 
         let (name_path, resolved_path) = path_aliases(&absolute_path);
-        let mut bytes = Vec::new();
-        file.take(remaining as u64 + 1)
-            .read_to_end(&mut bytes)
-            .with_context(|| format!("Failed to read pattern file {displayed_path}"))?;
+        let bytes = read_pattern_file_bytes(file, remaining, &displayed_path)?;
         if bytes.len() > remaining {
             return Err(InputError(format!(
                 "Pattern files exceed the cumulative 1 MiB limit at {displayed_path}"
@@ -108,6 +113,19 @@ pub(super) fn read_pattern_files(
     }
 
     Ok((patterns, files))
+}
+
+fn read_pattern_file_bytes(
+    reader: impl Read,
+    remaining: usize,
+    displayed_path: &str,
+) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    reader
+        .take(remaining as u64 + 1)
+        .read_to_end(&mut bytes)
+        .with_context(|| format!("Failed to read pattern file {displayed_path}"))?;
+    Ok(bytes)
 }
 
 fn parse_patterns(bytes: &[u8], source: &str) -> Result<Vec<String>> {
@@ -275,11 +293,88 @@ fn is_deletion_target(path: &Path, plan: &RemovalPlan) -> bool {
 mod tests {
     use super::super::error::InputError;
     use super::{
-        MAX_PATTERN_FILE_BYTES, read_pattern_files, read_patterns, write_pattern_file_report,
+        MAX_PATTERN_FILE_BYTES, open_input_file, opened_file_is_regular, read_pattern_file_bytes,
+        read_pattern_files, read_pattern_files_with_opener, read_patterns,
+        write_pattern_file_report,
     };
     use assert_fs::prelude::*;
     use remove_except::build_plan;
     use std::path::PathBuf;
+
+    #[test]
+    fn pattern_file_read_failure_is_a_runtime_error() {
+        struct FailedReader;
+        impl std::io::Read for FailedReader {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("injected read failure"))
+            }
+        }
+
+        let error = read_pattern_file_bytes(FailedReader, 100, "patterns.txt").unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("Failed to read pattern file patterns.txt")
+        );
+        assert!(matches!(
+            super::super::classify_run_error(error),
+            super::super::CliError::Runtime(_)
+        ));
+    }
+
+    #[test]
+    fn opened_handle_validation_accepts_regular_files() {
+        let temp = assert_fs::TempDir::new().unwrap();
+        let file = temp.child("regular.txt");
+        file.write_str("keep\n").unwrap();
+        assert!(opened_file_is_regular(&open_input_file(file.path()).unwrap()).unwrap());
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn opened_handle_validation_rejects_special_files() {
+        let temp = assert_fs::TempDir::new().unwrap();
+        let special = special_file(&temp);
+        let file = open_input_file(&special).unwrap();
+        assert!(!matches!(opened_file_is_regular(&file), Ok(true)));
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn pattern_file_reading_rechecks_the_opened_handle() {
+        let temp = assert_fs::TempDir::new().unwrap();
+        temp.child("regular.txt").write_str("keep\n").unwrap();
+        let special = special_file(&temp);
+        let mut opened = false;
+        let error =
+            read_pattern_files_with_opener(&[PathBuf::from("regular.txt")], temp.path(), |_| {
+                opened = true;
+                open_input_file(&special)
+            })
+            .unwrap_err();
+        assert!(opened);
+        assert!(
+            error.downcast_ref::<InputError>().is_some()
+                || error
+                    .to_string()
+                    .contains("Failed to inspect opened pattern file")
+        );
+    }
+
+    #[cfg(unix)]
+    fn special_file(temp: &assert_fs::TempDir) -> PathBuf {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        let path = temp.path().join("input.fifo");
+        let c_path = CString::new(path.as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
+        path
+    }
+
+    #[cfg(windows)]
+    fn special_file(_: &assert_fs::TempDir) -> PathBuf {
+        PathBuf::from("NUL")
+    }
 
     #[test]
     // Verify stdin patterns strip only a leading BOM and line terminators and skip empty lines.

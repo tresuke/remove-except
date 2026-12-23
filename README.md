@@ -473,6 +473,8 @@ Input paths are resolved from the startup current directory; ambiguous Windows d
 
 The input must resolve to a regular file. Symlinks and Windows junctions that resolve to regular files are accepted; directories, FIFOs, Windows devices such as `NUL` and `CON`, named pipes, and other special files are rejected. Unix opens with non-blocking flags and validates the opened handle. Windows validates the opened handle type and metadata, but a path replaced between checks, a network filesystem, or a special device can still wait during open; no timeout is provided.
 
+If a pattern file cannot be opened or is not a regular file, the command exits with code 2; invalid UTF-8, NUL, and limit violations also exit with code 2. An I/O error while reading after opening exits with code 1, as does a failure to inspect the opened handle.
+
 After the plan is displayed, the command warns on stderr if a pattern file's name or resolved target is itself in `delete_items`. Names and resolved targets are checked independently, including a target reached through a link outside the processing directory. These warnings do not keep the file or stop deletion; `--force` can still delete it. Alias detection is best-effort and does not guarantee detection of hard links, bind mounts, Windows short names, or filesystem-specific case rules. Review the warning and the full dry-run before confirming. With the viewer, file summaries and warnings appear after viewing or cancellation; in JSON mode they appear after the JSON object. The first 10 paths and warnings are shown, with omitted counts, and per-input diagnostic text is limited to 200 graphemes and 512 source bytes before escaping.
 
 ### Patterns from Standard Input
@@ -592,8 +594,8 @@ When reading JSON in PowerShell, also check that it is decoded as UTF-8. See “
 | Exit code | Meaning |
 | --- | --- |
 | `0` | The plan was shown, deletion completed (including when there was nothing to delete), a completion script was generated, or help/version was shown. |
-| `1` | Runtime error, such as a scan, metadata retrieval, time-zone detection or deletion failure, non-Unicode path, viewer/terminal error, or completion script output failure. |
-| `2` | Invalid arguments, standard input or pattern-file input, processing directory, patterns, modification times, or file sizes. |
+| `1` | Runtime error, such as a scan, metadata retrieval, pattern-file reading after opening or handle inspection, time-zone detection or deletion failure, non-Unicode path, viewer/terminal error, or completion script output failure. |
+| `2` | Invalid arguments, standard input or pattern-file input (including inaccessible or non-regular files), processing directory, patterns, modification times, or file sizes. |
 | `3` | Nothing was deleted because viewing or confirmation was cancelled, or no terminal was available to confirm. Normal and `--force` safety guard violations also use this code. |
 
 A dry-run guard violation does not itself change the exit code. JSON or successful human output exits `0`; viewer cancellation exits `3`, and viewer startup or terminal errors exit `1`.

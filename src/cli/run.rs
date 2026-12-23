@@ -77,6 +77,7 @@ fn run_with_plan_builder_and_remover_and_file_report(
     let json_output = args.format == OutputFormat::Json;
     let selection = selection::resolve(&args)?;
     let mut patterns = args.patterns.clone();
+    let file_patterns_start = patterns.len();
     let mut pattern_files = Vec::new();
     let resolved_root = if args.patterns_file.is_empty() {
         None
@@ -88,6 +89,7 @@ fn run_with_plan_builder_and_remover_and_file_report(
         pattern_files = files;
         Some(root)
     };
+    let file_patterns_end = patterns.len();
     if args.patterns_from_stdin {
         let stdin = io::stdin();
         if stdin.is_terminal() {
@@ -109,7 +111,13 @@ fn run_with_plan_builder_and_remover_and_file_report(
             resolve_root(&current_dir, args.root.clone())?
         }
     };
-    let plan = build_plan(&root, &patterns, &selection.options)?;
+    let plan = build_plan(&root, &patterns, &selection.options).map_err(|error| {
+        super::error::limit_file_pattern_error(
+            error,
+            &patterns,
+            file_patterns_start..file_patterns_end,
+        )
+    })?;
     let guard_settings = safety::GuardSettings {
         require_match: args.require_match,
         max_delete_items: args.max_delete_items.first().copied(),
