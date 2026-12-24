@@ -301,13 +301,20 @@ fn verify_plan_reports_fixed_field_and_item_classification_order() {
         .stdout
         .clone();
     let mut saved: serde_json::Value = serde_json::from_slice(&current).unwrap();
-    saved["root"] = serde_json::json!("/saved-root");
+    #[cfg(windows)]
+    {
+        saved["root"] = serde_json::json!("C:/saved-root");
+    }
+    #[cfg(unix)]
+    {
+        saved["root"] = serde_json::json!("/saved-root");
+    }
     saved["selection"]["patterns"] = serde_json::json!(["other.txt"]);
     saved["selection"]["modified_since"] = serde_json::json!("2020-01-01T00:00:00Z");
     saved["selection"]["modified_before"] = serde_json::json!("2021-01-01T00:00:00Z");
     saved["selection"]["size_at_least"] = serde_json::json!(1);
     saved["selection"]["size_below"] = serde_json::json!(2);
-    saved["direct_match_count"] = serde_json::json!(0);
+    saved["direct_match_count"] = serde_json::json!(2);
     saved["guards"] = serde_json::json!({"require_match": true, "max_delete_items": 0});
     saved["guard_violations"] = serde_json::json!(["ignored"]);
     saved["keep_items"] = serde_json::json!([
@@ -317,12 +324,12 @@ fn verify_plan_reports_fixed_field_and_item_classification_order() {
         {"relative_path":"saved-only.txt","type":"file"}
     ]);
     saved["delete_items"] = serde_json::json!([
-        {"relative_path":"old/file.txt","type":"file"},
-        {"relative_path":"gone.txt","type":"file"}
+        {"relative_path":"gone.txt","type":"file"},
+        {"relative_path":"old/file.txt","type":"file"}
     ]);
     saved["delete_roots"] = serde_json::json!([
-        {"relative_path":"old/file.txt","type":"file"},
-        {"relative_path":"gone.txt","type":"file"}
+        {"relative_path":"gone.txt","type":"file"},
+        {"relative_path":"old/file.txt","type":"file"}
     ]);
     temp.child("saved.json")
         .write_str(&serde_json::to_string(&saved).unwrap())
@@ -444,7 +451,6 @@ fn verify_plan_examples_are_byte_sorted_and_limited_to_ten() {
         .clone();
     let mut saved: serde_json::Value = serde_json::from_slice(&saved).unwrap();
     let removed_roots: Vec<_> = (0..12)
-        .rev()
         .map(|index| serde_json::json!({"relative_path": format!("gone-{index:02}.txt"), "type": "file"}))
         .collect();
     saved["delete_items"] = serde_json::json!(removed_roots);

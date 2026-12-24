@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt::Write as _;
 
 use anyhow::{Context, Result};
+use jiff::Timestamp;
 use remove_except::{ItemType, PlannedItem, RemovalPlan};
 use serde::de::{self, DeserializeSeed, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
@@ -18,10 +19,30 @@ pub(super) struct SavedPlan {
     schema_version: u64,
     root: String,
     direct_match_count: u64,
+    #[serde(default)]
+    guards: OptionalPlanField,
+    #[serde(default)]
+    guard_violations: OptionalPlanField,
     selection: SavedSelection,
     keep_items: Vec<SavedItem>,
     delete_items: Vec<SavedItem>,
     delete_roots: Vec<SavedItem>,
+}
+
+#[derive(Debug, Default)]
+enum OptionalPlanField {
+    #[default]
+    Missing,
+    Present(serde_json::Value),
+}
+
+impl<'de> Deserialize<'de> for OptionalPlanField {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        serde_json::Value::deserialize(deserializer).map(Self::Present)
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -32,15 +53,21 @@ struct SavedSelection {
     modified_since: RequiredNullable<String>,
     #[serde(deserialize_with = "deserialize_required_nullable")]
     modified_before: RequiredNullable<String>,
-    #[serde(deserialize_with = "deserialize_required_nullable")]
+    #[serde(default, deserialize_with = "deserialize_required_nullable")]
     size_at_least: RequiredNullable<u64>,
-    #[serde(deserialize_with = "deserialize_required_nullable")]
+    #[serde(default, deserialize_with = "deserialize_required_nullable")]
     size_below: RequiredNullable<u64>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(transparent)]
 struct RequiredNullable<T>(Option<T>);
+
+impl<T> Default for RequiredNullable<T> {
+    fn default() -> Self {
+        Self(None)
+    }
+}
 
 fn deserialize_required_nullable<'de, T, D>(
     deserializer: D,
@@ -133,13 +160,42 @@ fn invalid_plan_error(error: &serde_json::Error) -> anyhow::Error {
 }
 
 fn validate_integrity(plan: &SavedPlan) -> Result<()> {
-    if plan.root.is_empty() {
-        return Err(InputError("Plan file root must not be empty".to_owned()).into());
+    if plan.root.is_empty() || plan.root.contains('\0') {
+        return Err(
+            InputError("Plan file root must be non-empty and contain no NUL".to_owned()).into(),
+        );
     }
+    validate_guard_fields(plan)?;
+    validate_selection_bounds(plan)?;
+    validate_item_list(&plan.keep_items, "keep_items")?;
+    validate_item_list(&plan.delete_items, "delete_items")?;
+    validate_item_list(&plan.delete_roots, "delete_roots")?;
 
     let keep = unique_item_map(&plan.keep_items, "keep_items")?;
     let delete = unique_item_map(&plan.delete_items, "delete_items")?;
     let roots = unique_item_map(&plan.delete_roots, "delete_roots")?;
+
+    for keep_path in keep.keys() {
+        let mut ancestor = *keep_path;
+        while let Some((parent, _)) = ancestor.rsplit_once('/') {
+            match keep.get(parent) {
+                None => {
+                    return Err(InputError(
+                        "Plan file keep_items is missing a required ancestor".to_owned(),
+                    )
+                    .into());
+                }
+                Some(item_type) if *item_type != "directory" => {
+                    return Err(InputError(
+                        "Plan file keep_items has a non-directory required ancestor".to_owned(),
+                    )
+                    .into());
+                }
+                Some(_) => {}
+            }
+            ancestor = parent;
+        }
+    }
 
     if keep.keys().any(|path| delete.contains_key(path)) {
         return Err(InputError(
@@ -147,10 +203,21 @@ fn validate_integrity(plan: &SavedPlan) -> Result<()> {
         )
         .into());
     }
+    if keep.keys().any(|path| has_root_ancestor(path, &roots)) {
+        return Err(
+            InputError("Plan file contains a kept descendant of a delete root".to_owned()).into(),
+        );
+    }
     if plan.direct_match_count > plan.keep_items.len() as u64 {
         return Err(
             InputError("Plan file direct_match_count exceeds keep_items".to_owned()).into(),
         );
+    }
+    if plan.direct_match_count == 0 && !plan.keep_items.is_empty() {
+        return Err(InputError(
+            "Plan file direct_match_count is zero but keep_items is not empty".to_owned(),
+        )
+        .into());
     }
     for (&path, &item_type) in &roots {
         let Some(delete_type) = delete.get(path) else {
@@ -195,27 +262,201 @@ fn validate_integrity(plan: &SavedPlan) -> Result<()> {
     Ok(())
 }
 
+fn validate_guard_fields(plan: &SavedPlan) -> Result<()> {
+    if let OptionalPlanField::Present(guards) = &plan.guards {
+        if guards.is_null() {
+            return Err(InputError("Plan file guards must not be null".to_owned()).into());
+        }
+        let object = guards
+            .as_object()
+            .ok_or_else(|| InputError("Plan file guards must be a JSON object".to_owned()))?;
+        if let Some(require_match) = object.get("require_match")
+            && !require_match.is_boolean()
+        {
+            return Err(
+                InputError("Plan file guards.require_match must be a boolean".to_owned()).into(),
+            );
+        }
+        if let Some(max_delete_items) = object.get("max_delete_items")
+            && !(max_delete_items.is_null() || max_delete_items.as_u64().is_some())
+        {
+            return Err(InputError(
+                "Plan file guards.max_delete_items must be a non-negative integer or null"
+                    .to_owned(),
+            )
+            .into());
+        }
+    }
+    if let OptionalPlanField::Present(violations) = &plan.guard_violations {
+        if violations.is_null() {
+            return Err(
+                InputError("Plan file guard_violations must not be null".to_owned()).into(),
+            );
+        }
+        let array = violations.as_array().ok_or_else(|| {
+            InputError("Plan file guard_violations must be a JSON array".to_owned())
+        })?;
+        if array.iter().any(|violation| !violation.is_string()) {
+            return Err(InputError(
+                "Plan file guard_violations entries must be strings".to_owned(),
+            )
+            .into());
+        }
+    }
+    Ok(())
+}
+
+fn validate_selection_bounds(plan: &SavedPlan) -> Result<()> {
+    let since = plan
+        .selection
+        .modified_since
+        .0
+        .as_deref()
+        .map(parse_saved_timestamp)
+        .transpose()?;
+    let before = plan
+        .selection
+        .modified_before
+        .0
+        .as_deref()
+        .map(parse_saved_timestamp)
+        .transpose()?;
+    if let (Some(since), Some(before)) = (since, before)
+        && since >= before
+    {
+        return Err(InputError(
+            "Plan file has an empty or reversed modified time range".to_owned(),
+        )
+        .into());
+    }
+
+    if let (Some(at_least), Some(below)) =
+        (plan.selection.size_at_least.0, plan.selection.size_below.0)
+        && at_least >= below
+    {
+        return Err(InputError("Plan file has an empty or reversed size range".to_owned()).into());
+    }
+    if plan.selection.size_below.0 == Some(0) {
+        return Err(
+            InputError("Plan file has an invalid size_below boundary of zero".to_owned()).into(),
+        );
+    }
+    Ok(())
+}
+
+fn parse_saved_timestamp(value: &str) -> Result<Timestamp> {
+    if !value.is_ascii() || !value.ends_with('Z') || value.as_bytes().contains(&b'.') {
+        return Err(InputError(format!(
+            "Plan file has an invalid UTC selection boundary {}",
+            escape_input_diagnostic(value)
+        ))
+        .into());
+    }
+    let timestamp = value.parse::<Timestamp>().map_err(|error| {
+        anyhow::Error::from(InputError(format!(
+            "Plan file has an invalid UTC selection boundary {}: {}",
+            escape_input_diagnostic(value),
+            super::paths::escape_input_diagnostic(&error.to_string())
+        )))
+    })?;
+    if timestamp.to_string() != value {
+        return Err(InputError(format!(
+            "Plan file has an invalid UTC selection boundary {}",
+            escape_input_diagnostic(value)
+        ))
+        .into());
+    }
+    let min: Timestamp = "1601-01-01T00:00:00Z".parse().expect("valid constant");
+    let max: Timestamp = "9999-01-01T00:00:00Z".parse().expect("valid constant");
+    if timestamp < min || timestamp >= max {
+        return Err(InputError(format!(
+            "Plan file UTC selection boundary is outside the supported range: {}",
+            escape_input_diagnostic(value)
+        ))
+        .into());
+    }
+    Ok(timestamp)
+}
+
+fn validate_item_list(items: &[SavedItem], list_name: &str) -> Result<()> {
+    let mut previous: Option<&str> = None;
+    for item in items {
+        validate_relative_path(&item.relative_path, list_name)?;
+        if let Some(previous) = previous
+            && previous.as_bytes() >= item.relative_path.as_bytes()
+        {
+            return Err(InputError(format!(
+                "Plan file {list_name} must be in relative-path order"
+            ))
+            .into());
+        }
+        previous = Some(item.relative_path.as_str());
+    }
+    Ok(())
+}
+
+fn validate_relative_path(path: &str, list_name: &str) -> Result<()> {
+    let bytes = path.as_bytes();
+    let looks_windows_absolute = cfg!(windows)
+        && ((bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && matches!(bytes[2], b'/' | b'\\'))
+            || (bytes.len() >= 2 && bytes[0] == b'\\')
+            || (bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'));
+    let has_windows_separator = cfg!(windows) && path.contains('\\');
+    if path.is_empty()
+        || path.starts_with('/')
+        || looks_windows_absolute
+        || has_windows_separator
+        || path.contains('\0')
+    {
+        return Err(InputError(format!(
+            "Plan file {list_name} contains an invalid relative_path"
+        ))
+        .into());
+    }
+    let has_invalid_component = path
+        .split('/')
+        .any(|component| component.is_empty() || component == "." || component == "..");
+    if has_invalid_component {
+        return Err(InputError(format!(
+            "Plan file {list_name} contains an invalid relative_path"
+        ))
+        .into());
+    }
+    Ok(())
+}
+
+fn has_root_ancestor(path: &str, roots: &BTreeMap<&str, &str>) -> bool {
+    for (index, byte) in path.bytes().enumerate() {
+        if byte == b'/' && roots.contains_key(&path[..index]) {
+            return true;
+        }
+    }
+    false
+}
+
 fn has_directory_root_ancestor(path: &str, roots: &BTreeMap<&str, &str>) -> bool {
-    let mut ancestor = path;
-    while let Some((parent, _)) = ancestor.rsplit_once('/') {
-        if let Some(item_type) = roots.get(parent) {
+    for (index, byte) in path.bytes().enumerate() {
+        if byte == b'/'
+            && let Some(item_type) = roots.get(&path[..index])
+        {
             return *item_type == "directory";
         }
-        ancestor = parent;
     }
     false
 }
 
 fn has_non_directory_delete_ancestor(path: &str, delete: &BTreeMap<&str, &str>) -> bool {
-    let mut ancestor = path;
-    while let Some((parent, _)) = ancestor.rsplit_once('/') {
-        if delete
-            .get(parent)
-            .is_some_and(|item_type| *item_type != "directory")
+    for (index, byte) in path.bytes().enumerate() {
+        if byte == b'/'
+            && delete
+                .get(&path[..index])
+                .is_some_and(|item_type| *item_type != "directory")
         {
             return true;
         }
-        ancestor = parent;
     }
     false
 }
@@ -816,10 +1057,30 @@ fn write_omitted_count(report: &mut String, total: usize) {
 
 #[cfg(test)]
 mod tests {
-    use super::{SavedPlan, parse_saved_plan};
+    use super::{SavedPlan, parse_saved_plan, parse_saved_timestamp};
 
     fn valid_plan() -> &'static str {
-        r#"{
+        #[cfg(windows)]
+        {
+            r#"{
+          "schema_version": 2,
+          "root": "C:/work",
+          "direct_match_count": 1,
+          "selection": {
+            "patterns": ["keep.txt"],
+            "modified_since": null,
+            "modified_before": null,
+            "size_at_least": null,
+            "size_below": null
+          },
+          "keep_items": [{"relative_path":"keep.txt","type":"file"}],
+          "delete_items": [{"relative_path":"remove.txt","type":"file"}],
+          "delete_roots": [{"relative_path":"remove.txt","type":"file"}]
+        }"#
+        }
+        #[cfg(unix)]
+        {
+            r#"{
           "schema_version": 2,
           "root": "/work",
           "direct_match_count": 1,
@@ -834,6 +1095,7 @@ mod tests {
           "delete_items": [{"relative_path":"remove.txt","type":"file"}],
           "delete_roots": [{"relative_path":"remove.txt","type":"file"}]
         }"#
+        }
     }
 
     #[test]
@@ -894,9 +1156,13 @@ mod tests {
 
         let uncovered_item = valid_plan().replace(
             "\"delete_items\": [{\"relative_path\":\"remove.txt\",\"type\":\"file\"}]",
-            "\"delete_items\": [{\"relative_path\":\"remove.txt\",\"type\":\"file\"},{\"relative_path\":\"other.txt\",\"type\":\"file\"}]",
+            "\"delete_items\": [{\"relative_path\":\"other.txt\",\"type\":\"file\"},{\"relative_path\":\"remove.txt\",\"type\":\"file\"}]",
         );
-        assert!(parse_saved_plan(uncovered_item.as_bytes()).is_err());
+        let error = parse_saved_plan(uncovered_item.as_bytes()).unwrap_err();
+        assert!(
+            error.to_string().contains("not covered by delete_roots"),
+            "{error}"
+        );
 
         let nested_roots = valid_plan()
             .replace(
@@ -929,6 +1195,52 @@ mod tests {
     }
 
     #[test]
+    fn rejects_keep_items_missing_required_ancestors() {
+        let missing = valid_plan().replace(
+            "\"keep_items\": [{\"relative_path\":\"keep.txt\",\"type\":\"file\"}]",
+            "\"keep_items\": [{\"relative_path\":\"dir/child.txt\",\"type\":\"file\"}]",
+        );
+        let error = parse_saved_plan(missing.as_bytes()).unwrap_err();
+        assert!(
+            error.to_string().contains("missing a required ancestor"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn rejects_keep_items_beneath_delete_roots() {
+        let kept_descendant = valid_plan()
+            .replace(
+                "\"keep_items\": [{\"relative_path\":\"keep.txt\",\"type\":\"file\"}]",
+                "\"keep_items\": [{\"relative_path\":\"dir/child.txt\",\"type\":\"file\"}]",
+            )
+            .replace(
+                "\"delete_items\": [{\"relative_path\":\"remove.txt\",\"type\":\"file\"}]",
+                "\"delete_items\": [{\"relative_path\":\"dir\",\"type\":\"directory\"},{\"relative_path\":\"dir/file.txt\",\"type\":\"file\"}]",
+            )
+            .replace(
+                "\"delete_roots\": [{\"relative_path\":\"remove.txt\",\"type\":\"file\"}]",
+                "\"delete_roots\": [{\"relative_path\":\"dir\",\"type\":\"directory\"}]",
+            );
+        assert!(parse_saved_plan(kept_descendant.as_bytes()).is_err());
+
+        let kept_beneath_file_root = valid_plan()
+            .replace(
+                "\"keep_items\": [{\"relative_path\":\"keep.txt\",\"type\":\"file\"}]",
+                "\"keep_items\": [{\"relative_path\":\"file/child.txt\",\"type\":\"file\"}]",
+            )
+            .replace(
+                "\"delete_items\": [{\"relative_path\":\"remove.txt\",\"type\":\"file\"}]",
+                "\"delete_items\": [{\"relative_path\":\"file\",\"type\":\"file\"},{\"relative_path\":\"other.txt\",\"type\":\"file\"}]",
+            )
+            .replace(
+                "\"delete_roots\": [{\"relative_path\":\"remove.txt\",\"type\":\"file\"}]",
+                "\"delete_roots\": [{\"relative_path\":\"file\",\"type\":\"file\"},{\"relative_path\":\"other.txt\",\"type\":\"file\"}]",
+            );
+        assert!(parse_saved_plan(kept_beneath_file_root.as_bytes()).is_err());
+    }
+
+    #[test]
     fn rejects_delete_items_nested_beneath_non_directory_items() {
         let descendant_of_symlink = valid_plan()
             .replace(
@@ -950,6 +1262,58 @@ mod tests {
         );
         let plan: SavedPlan = parse_saved_plan(input.as_bytes()).unwrap();
         assert_eq!(plan.direct_match_count, 1);
+
+        let older = valid_plan().replace(
+            "            \"modified_before\": null,\n            \"size_at_least\": null,\n            \"size_below\": null\n",
+            "            \"modified_before\": null\n",
+        );
+        match parse_saved_plan(older.as_bytes()) {
+            Ok(_) => {}
+            Err(error) => panic!("older plan should be accepted: {error:#}"),
+        }
+    }
+
+    #[test]
+    fn rejects_zero_direct_match_with_keep_items() {
+        let invalid =
+            valid_plan().replace("\"direct_match_count\": 1", "\"direct_match_count\": 0");
+        assert!(parse_saved_plan(invalid.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn rejects_invalid_present_guard_fields() {
+        for invalid in [
+            valid_plan().replace(
+                "\"schema_version\": 2,",
+                "\"schema_version\": 2, \"guards\": [],",
+            ),
+            valid_plan().replace(
+                "\"schema_version\": 2,",
+                "\"schema_version\": 2, \"guards\": {\"require_match\": 1},",
+            ),
+            valid_plan().replace(
+                "\"schema_version\": 2,",
+                "\"schema_version\": 2, \"guards\": {\"max_delete_items\": -1},",
+            ),
+            valid_plan().replace(
+                "\"schema_version\": 2,",
+                "\"schema_version\": 2, \"guard_violations\": {},",
+            ),
+            valid_plan().replace(
+                "\"schema_version\": 2,",
+                "\"schema_version\": 2, \"guard_violations\": [1],",
+            ),
+            valid_plan().replace(
+                "\"schema_version\": 2,",
+                "\"schema_version\": 2, \"guards\": null,",
+            ),
+            valid_plan().replace(
+                "\"schema_version\": 2,",
+                "\"schema_version\": 2, \"guard_violations\": null,",
+            ),
+        ] {
+            assert!(parse_saved_plan(invalid.as_bytes()).is_err(), "{invalid}");
+        }
     }
 
     #[test]
@@ -966,8 +1330,22 @@ mod tests {
 
     #[test]
     fn rejects_invalid_required_field_types_and_item_consistency() {
+        #[cfg(windows)]
+        let invalid_root = valid_plan().replace("\"root\": \"C:/work\"", "\"root\": null");
+        #[cfg(unix)]
+        let invalid_root = valid_plan().replace("\"root\": \"/work\"", "\"root\": null");
+        assert!(parse_saved_plan(invalid_root.as_bytes()).is_err());
+        let nul_root = valid_plan().replace(
+            if cfg!(windows) {
+                "\"root\": \"C:/work\""
+            } else {
+                "\"root\": \"/work\""
+            },
+            "\"root\": \"work\\u0000root\"",
+        );
+        assert!(parse_saved_plan(nul_root.as_bytes()).is_err());
+
         for invalid in [
-            valid_plan().replace("\"root\": \"/work\"", "\"root\": null"),
             valid_plan().replace("\"direct_match_count\": 1", "\"direct_match_count\": -1"),
             valid_plan().replace("\"direct_match_count\": 1", "\"direct_match_count\": 1.0"),
             valid_plan().replace("\"patterns\": [\"keep.txt\"]", "\"patterns\": \"keep.txt\""),
@@ -986,6 +1364,153 @@ mod tests {
         }
 
         assert!(parse_saved_plan(b"{").is_err());
+    }
+
+    #[test]
+    fn rejects_invalid_relative_paths_and_unsorted_item_lists() {
+        for invalid in [
+            valid_plan().replace(
+                "\"relative_path\":\"keep.txt\"",
+                "\"relative_path\":\"../keep.txt\"",
+            ),
+            valid_plan().replace(
+                "\"relative_path\":\"keep.txt\"",
+                "\"relative_path\":\"/keep.txt\"",
+            ),
+            valid_plan().replace("\"relative_path\":\"keep.txt\"", "\"relative_path\":\"\""),
+        ] {
+            assert!(parse_saved_plan(invalid.as_bytes()).is_err(), "{invalid}");
+        }
+
+        #[cfg(windows)]
+        for invalid in [
+            valid_plan().replace(
+                "\"relative_path\":\"keep.txt\"",
+                "\"relative_path\":\"C:\\\\keep.txt\"",
+            ),
+            valid_plan().replace(
+                "\"relative_path\":\"keep.txt\"",
+                "\"relative_path\":\"C:file.txt\"",
+            ),
+            valid_plan().replace(
+                "\"relative_path\":\"keep.txt\"",
+                "\"relative_path\":\"\\\\\\\\server\\\\share\\\\keep.txt\"",
+            ),
+            valid_plan().replace(
+                "\"relative_path\":\"keep.txt\"",
+                "\"relative_path\":\"dir\\\\..\\\\file.txt\"",
+            ),
+            valid_plan().replace(
+                "\"relative_path\":\"keep.txt\"",
+                "\"relative_path\":\"dir\\\\child.txt\"",
+            ),
+        ] {
+            assert!(parse_saved_plan(invalid.as_bytes()).is_err(), "{invalid}");
+        }
+
+        #[cfg(unix)]
+        {
+            let valid_unix_name = valid_plan().replace(
+                "\"keep_items\": [{\"relative_path\":\"keep.txt\",\"type\":\"file\"}]",
+                "\"keep_items\": [{\"relative_path\":\"C:\",\"type\":\"directory\"},{\"relative_path\":\"C:/keep.txt\",\"type\":\"file\"}]",
+            );
+            assert!(parse_saved_plan(valid_unix_name.as_bytes()).is_ok());
+            let valid_unix_backslash = valid_plan().replace(
+                "\"keep_items\": [{\"relative_path\":\"keep.txt\",\"type\":\"file\"}]",
+                "\"keep_items\": [{\"relative_path\":\"dir\",\"type\":\"directory\"},{\"relative_path\":\"dir\\\\child.txt\",\"type\":\"file\"}]",
+            );
+            assert!(parse_saved_plan(valid_unix_backslash.as_bytes()).is_ok());
+        }
+
+        let unsorted = valid_plan().replace(
+            "\"keep_items\": [{\"relative_path\":\"keep.txt\",\"type\":\"file\"}]",
+            "\"keep_items\": [{\"relative_path\":\"z.txt\",\"type\":\"file\"},{\"relative_path\":\"a.txt\",\"type\":\"file\"}]",
+        );
+        assert!(parse_saved_plan(unsorted.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn rejects_invalid_or_reversed_saved_selection_bounds() {
+        for invalid in [
+            valid_plan().replace(
+                "\"modified_since\": null",
+                "\"modified_since\": \"not-a-time\"",
+            ),
+            valid_plan().replace(
+                "\"modified_since\": null",
+                "\"modified_since\": \"2026-01-01T00:00:00.123Z\"",
+            ),
+            valid_plan().replace(
+                "\"modified_since\": null",
+                "\"modified_since\": \"2026-01-01T00:00:00+09:00\"",
+            ),
+            valid_plan()
+                .replace(
+                    "\"modified_since\": null",
+                    "\"modified_since\": \"2026-01-01T00:00:00Z\"",
+                )
+                .replace(
+                    "\"modified_before\": null",
+                    "\"modified_before\": \"2026-01-01T00:00:00Z\"",
+                ),
+            valid_plan()
+                .replace("\"size_at_least\": null", "\"size_at_least\": 10")
+                .replace("\"size_below\": null", "\"size_below\": 10"),
+            valid_plan()
+                .replace("\"size_at_least\": null", "\"size_at_least\": 0")
+                .replace("\"size_below\": null", "\"size_below\": 0"),
+            valid_plan().replace("\"size_below\": null", "\"size_below\": 0"),
+        ] {
+            assert!(parse_saved_plan(invalid.as_bytes()).is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn rejects_empty_roots_and_bounds_long_timestamp_diagnostics() {
+        let empty_root = valid_plan().replace(
+            if cfg!(windows) {
+                "\"root\": \"C:/work\""
+            } else {
+                "\"root\": \"/work\""
+            },
+            "\"root\": \"\"",
+        );
+        assert!(parse_saved_plan(empty_root.as_bytes()).is_err());
+
+        let huge = format!("{}Z", "x".repeat(4096));
+        let error = parse_saved_timestamp(&huge).unwrap_err();
+        let message = error.to_string();
+        assert!(message.len() < 700, "{message}");
+        assert!(
+            message.contains("invalid UTC selection boundary"),
+            "{message}"
+        );
+
+        let control = parse_saved_timestamp("2026\n2027Z").unwrap_err();
+        let control_message = control.to_string();
+        assert!(control_message.contains(r"\n"), "{control_message}");
+        assert!(!control_message.contains('\n'), "{control_message}");
+    }
+
+    #[test]
+    fn rejects_unsorted_keep_delete_and_root_lists() {
+        let keep = valid_plan().replace(
+            "\"keep_items\": [{\"relative_path\":\"keep.txt\",\"type\":\"file\"}]",
+            "\"keep_items\": [{\"relative_path\":\"z.txt\",\"type\":\"file\"},{\"relative_path\":\"a.txt\",\"type\":\"file\"}]",
+        );
+        assert!(parse_saved_plan(keep.as_bytes()).is_err());
+
+        let delete = valid_plan().replace(
+            "\"delete_items\": [{\"relative_path\":\"remove.txt\",\"type\":\"file\"}]",
+            "\"delete_items\": [{\"relative_path\":\"z.txt\",\"type\":\"file\"},{\"relative_path\":\"a.txt\",\"type\":\"file\"}]",
+        );
+        assert!(parse_saved_plan(delete.as_bytes()).is_err());
+
+        let roots = valid_plan().replace(
+            "\"delete_roots\": [{\"relative_path\":\"remove.txt\",\"type\":\"file\"}]",
+            "\"delete_roots\": [{\"relative_path\":\"z.txt\",\"type\":\"file\"},{\"relative_path\":\"a.txt\",\"type\":\"file\"}]",
+        );
+        assert!(parse_saved_plan(roots.as_bytes()).is_err());
     }
 
     #[test]
