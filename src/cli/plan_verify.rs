@@ -506,8 +506,12 @@ pub(super) fn compare(
                 no_longer_deleted.len()
             )
             .expect("writing to a String cannot fail");
-            write_string_examples(&mut report, "new delete roots", &new_roots);
-            write_string_examples(&mut report, "delete roots removed", &removed_roots);
+            writeln!(report, "  new delete roots: {}", new_roots.len())
+                .expect("writing to a String cannot fail");
+            write_string_examples(&mut report, "new delete root examples", &new_roots);
+            writeln!(report, "  delete roots removed: {}", removed_roots.len())
+                .expect("writing to a String cannot fail");
+            write_string_examples(&mut report, "removed delete root examples", &removed_roots);
             writeln!(
                 report,
                 "  delete roots: saved {}, current {}",
@@ -745,17 +749,23 @@ fn write_new_deletion_examples(
     for item in items.iter().take(MAX_EXAMPLES) {
         let path = escaped(item.relative_path());
         let previous = saved.get(item.relative_path());
+        let current_type = item_type_name(item.item_type());
         let reason = match previous {
-            Some(previous) if previous.section == ItemSection::Keep => " (KEEP -> DELETE)",
-            Some(_) => "",
-            None => " (current-side only)",
+            Some(previous) if previous.section == ItemSection::Keep => {
+                if previous.item_type == current_type {
+                    " (KEEP -> DELETE; type unchanged)".to_owned()
+                } else {
+                    format!(
+                        " (KEEP -> DELETE; type: {} -> {current_type})",
+                        previous.item_type
+                    )
+                }
+            }
+            Some(_) => String::new(),
+            None => " (current-side only)".to_owned(),
         };
-        writeln!(
-            report,
-            "    {path} [{}]{reason}",
-            item_type_name(item.item_type())
-        )
-        .expect("writing to a String cannot fail");
+        writeln!(report, "    {path} [{current_type}]{reason}")
+            .expect("writing to a String cannot fail");
     }
     write_omitted_count(report, items.len());
 }

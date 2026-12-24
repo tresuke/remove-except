@@ -290,6 +290,9 @@ fn verify_plan_reports_fixed_field_and_item_classification_order() {
             "--dry-run",
             "--format",
             "json",
+            "--require-match",
+            "--max-delete-items",
+            "10",
             "keep.txt",
         ])
         .assert()
@@ -310,7 +313,7 @@ fn verify_plan_reports_fixed_field_and_item_classification_order() {
     saved["keep_items"] = serde_json::json!([
         {"relative_path":"keep.txt","type":"directory"},
         {"relative_path":"old","type":"directory"},
-        {"relative_path":"remove.txt","type":"file"},
+        {"relative_path":"remove.txt","type":"directory"},
         {"relative_path":"saved-only.txt","type":"file"}
     ]);
     saved["delete_items"] = serde_json::json!([
@@ -372,8 +375,8 @@ fn verify_plan_reports_fixed_field_and_item_classification_order() {
     assert!(newly_deleted < no_longer_deleted);
     assert!(no_longer_deleted < item_differences);
     let categories = [
-        "keep/delete section changed: 2",
-        "item type changed: 1",
+        "keep/delete section changed: 1",
+        "item type changed: 2",
         "delete-root membership changed: 1",
         "current-side only: 1",
         "saved-side only: 2",
@@ -384,8 +387,20 @@ fn verify_plan_reports_fixed_field_and_item_classification_order() {
         assert!(next >= previous, "{stderr}");
         previous = next + category.len();
     }
-    assert!(stderr.contains("new delete roots:"));
-    assert!(stderr.contains("delete roots removed:"));
+    assert!(
+        stderr.contains("remove.txt [file] (KEEP -> DELETE; type: directory -> file)"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("old [directory] (KEEP -> DELETE; type unchanged)"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("new.txt [file] (current-side only)"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("new delete roots: 3"), "{stderr}");
+    assert!(stderr.contains("delete roots removed: 2"), "{stderr}");
     assert!(stderr.contains("delete roots: saved 2, current 3"));
     assert!(!stderr.contains("guards:"));
     for path in ["new.txt", "remove.txt"] {
@@ -400,7 +415,7 @@ fn verify_plan_reports_fixed_field_and_item_classification_order() {
     ] {
         assert!(stderr.contains(path), "{stderr}");
     }
-    parse_json_stdout(&output);
+    assert_eq!(output.stdout, current);
     root.child("remove.txt").assert("remove");
     root.child("old/file.txt").assert("old");
 }
@@ -427,7 +442,16 @@ fn verify_plan_examples_are_byte_sorted_and_limited_to_ten() {
         .get_output()
         .stdout
         .clone();
-    temp.child("saved.json").write_binary(&saved).unwrap();
+    let mut saved: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+    let removed_roots: Vec<_> = (0..12)
+        .rev()
+        .map(|index| serde_json::json!({"relative_path": format!("gone-{index:02}.txt"), "type": "file"}))
+        .collect();
+    saved["delete_items"] = serde_json::json!(removed_roots);
+    saved["delete_roots"] = saved["delete_items"].clone();
+    temp.child("saved.json")
+        .write_str(&serde_json::to_string(&saved).unwrap())
+        .unwrap();
     for index in (0..12).rev() {
         root.child(format!("item-{index:02}.txt"))
             .write_str("remove")
@@ -473,6 +497,36 @@ fn verify_plan_examples_are_byte_sorted_and_limited_to_ten() {
     assert!(examples.contains("... 2 more omitted."), "{examples}");
     assert!(!examples.contains("item-10.txt"));
     assert!(!examples.contains("item-11.txt"));
+    let roots = stderr
+        .lines()
+        .find(|line| line.contains("new delete root examples:"))
+        .unwrap();
+    assert!(stderr.contains("new delete roots: 12"), "{stderr}");
+    assert!(stderr.contains("delete roots removed: 12"), "{stderr}");
+    let removed = stderr
+        .lines()
+        .find(|line| line.contains("removed delete root examples:"))
+        .unwrap();
+    let mut last_new = 0;
+    let mut last_removed = 0;
+    for index in 0..10 {
+        let next_new = roots.find(&format!("item-{index:02}.txt")).unwrap();
+        let next_removed = removed.find(&format!("gone-{index:02}.txt")).unwrap();
+        assert!(next_new >= last_new, "{roots}");
+        assert!(next_removed >= last_removed, "{removed}");
+        last_new = next_new + 1;
+        last_removed = next_removed + 1;
+    }
+    assert!(roots.contains("; 2 more"), "{roots}");
+    assert!(!roots.contains("item-10.txt"), "{roots}");
+    assert!(!roots.contains("item-11.txt"), "{roots}");
+    assert!(removed.contains("; 2 more"), "{removed}");
+    assert!(!removed.contains("gone-10.txt"), "{removed}");
+    assert!(!removed.contains("gone-11.txt"), "{removed}");
+    assert_eq!(parse_json_stdout(&output)["schema_version"], 2);
+    for index in 0..12 {
+        root.child(format!("item-{index:02}.txt")).assert("remove");
+    }
 }
 
 #[test]
@@ -547,6 +601,15 @@ fn verification_examples_escape_and_bound_input_paths_before_display() {
         "{stderr}"
     );
     assert!(stderr.contains(r"bidi\u{202e}name.txt"), "{stderr}");
+    let root_examples = stderr
+        .lines()
+        .find(|line| line.contains("new delete root examples:"))
+        .unwrap();
+    assert!(
+        root_examples.contains(r"bidi\u{202e}name.txt"),
+        "{root_examples}"
+    );
+    assert!(!root_examples.contains("secret-tail"), "{root_examples}");
     assert!(!stderr.contains("secret-tail"), "{stderr}");
     assert!(!stderr.contains('\u{202e}'));
 }
