@@ -1,5 +1,170 @@
 use super::*;
 use assert_fs::prelude::*;
+use std::io::{Read, Write};
+use std::process::{Child, Stdio};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+struct TestChild(Child);
+
+impl Drop for TestChild {
+    fn drop(&mut self) {
+        if self.0.try_wait().ok().flatten().is_none() {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+}
+
+fn json_final_stderr_failure(answer: &[u8], deleted: bool) {
+    let temp = assert_fs::TempDir::new().unwrap();
+    temp.child("keep.txt").write_str("keep").unwrap();
+    temp.child("remove.txt").write_str("remove").unwrap();
+
+    let expected = Command::cargo_bin("remove-except")
+        .unwrap()
+        .current_dir(temp.path())
+        .args([
+            "--dry-run",
+            "--format",
+            "json",
+            "--pager",
+            "never",
+            "keep.txt",
+        ])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+
+    let mut child = TestChild(
+        std::process::Command::new(assert_cmd::cargo::cargo_bin("remove-except"))
+            .current_dir(temp.path())
+            .args(["--format", "json", "--pager", "never", "keep.txt"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let mut stderr = child.0.stderr.take().unwrap();
+    let (sender, receiver) = mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let mut byte = [0];
+        let result = loop {
+            match stderr.read(&mut byte) {
+                Ok(0) => break Err("stderr closed before the confirmation prompt"),
+                Ok(_) => {
+                    bytes.push(byte[0]);
+                    if bytes.ends_with(b"[y/N] ") {
+                        break Ok(bytes);
+                    }
+                }
+                Err(_) => break Err("failed to read the confirmation prompt"),
+            }
+        };
+        drop(stderr);
+        let _ = sender.send(result);
+    });
+    let stderr = receiver
+        .recv_timeout(Duration::from_secs(10))
+        .expect("timed out waiting for the confirmation prompt")
+        .expect("confirmation prompt was not available");
+    reader.join().unwrap();
+    assert!(
+        String::from_utf8_lossy(&stderr)
+            .contains("Status: deletion plan is ready; confirmation is next.")
+    );
+
+    child.0.stdin.take().unwrap().write_all(answer).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while child.0.try_wait().unwrap().is_none() {
+        assert!(Instant::now() < deadline, "child process did not exit");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let status = child.0.wait().unwrap();
+    let mut stdout = Vec::new();
+    child
+        .0
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_end(&mut stdout)
+        .unwrap();
+    let plan: serde_json::Value = serde_json::from_slice(&stdout).unwrap();
+    assert_eq!(stdout, expected);
+    assert_eq!(plan["schema_version"], 2);
+    assert_eq!(relative_paths(&plan, "delete_roots"), ["remove.txt"]);
+    assert_eq!(status.code(), Some(1));
+    temp.child("keep.txt").assert("keep");
+    assert_eq!(!temp.path().join("remove.txt").exists(), deleted);
+}
+
+fn run_isolated_stderr_failure(test: &str, answer: &[u8], deleted: bool) {
+    const ISOLATED: &str = "REMOVE_EXCEPT_JSON_STDERR_ISOLATED_TEST";
+    if std::env::var_os(ISOLATED).is_some() {
+        json_final_stderr_failure(answer, deleted);
+        return;
+    }
+
+    // Other parallel tests must not inherit the stderr pipe's read end.
+    let mut child = TestChild(
+        std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test, "--nocapture"])
+            .env(ISOLATED, "1")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while child.0.try_wait().unwrap().is_none() {
+        assert!(Instant::now() < deadline, "isolated test did not exit");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let status = child.0.wait().unwrap();
+    let mut stdout = String::new();
+    let mut stderr = String::new();
+    child
+        .0
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_string(&mut stdout)
+        .unwrap();
+    child
+        .0
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut stderr)
+        .unwrap();
+    assert!(
+        status.success(),
+        "isolated test failed:\n{stdout}\n{stderr}"
+    );
+    assert!(stdout.contains("test result: ok. 1 passed;"), "{stdout}");
+}
+
+#[test]
+fn json_completion_stderr_failure_reports_runtime_error_after_deletion() {
+    run_isolated_stderr_failure(
+        "json::json_completion_stderr_failure_reports_runtime_error_after_deletion",
+        b"y\n",
+        true,
+    );
+}
+
+#[test]
+fn json_decline_stderr_failure_reports_runtime_error_without_deletion() {
+    run_isolated_stderr_failure(
+        "json::json_decline_stderr_failure_reports_runtime_error_without_deletion",
+        b"n\n",
+        false,
+    );
+}
 
 #[test]
 // Verify JSON output contains the complete plan and nothing else on stdout.

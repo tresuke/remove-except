@@ -4,6 +4,7 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use remove_except::{PlanOptions, PlannedItem, RemovalPlan, build_plan_with_options};
 
+use super::FallibleStderr;
 use super::args::{Args, Layout, OutputFormat, PagerMode, SummarySection};
 use super::confirmation::{
     confirm_deletion, confirm_on_terminal, confirmation_prompt,
@@ -42,7 +43,7 @@ fn run_with_plan_builder(
         args,
         build_plan,
         output,
-        |summary| writeln!(io::stderr().lock(), "{summary}"),
+        |summary| writeln!(FallibleStderr::default(), "{summary}"),
         deletion::remove_item,
     )
 }
@@ -59,7 +60,7 @@ fn run_with_plan_builder_and_remover(
         build_plan,
         output,
         |files, plan| {
-            let mut stderr = io::stderr().lock();
+            let mut stderr = FallibleStderr::default();
             input::write_pattern_file_report(&mut stderr, files, plan)
         },
         report_deletion,
@@ -79,13 +80,14 @@ fn run_with_plan_builder_and_remover_and_file_report(
         args,
         build_plan,
         output,
+        &mut FallibleStderr::default(),
         report_pattern_files,
         |file, plan| {
-            let mut stderr = io::stderr().lock();
+            let mut stderr = FallibleStderr::default();
             input::write_verify_plan_file_warning(&mut stderr, file, plan)
         },
         |report| {
-            let mut stderr = io::stderr().lock();
+            let mut stderr = FallibleStderr::default();
             stderr.write_all(report.as_bytes())?;
             stderr.flush()
         },
@@ -100,6 +102,7 @@ fn run_with_plan_builder_and_reports(
     args: Args,
     build_plan: impl FnOnce(&Path, &[String], &PlanOptions) -> Result<RemovalPlan>,
     output: &mut impl Write,
+    diagnostics: &mut impl Write,
     mut report_pattern_files: impl FnMut(&[input::PatternFileInfo], &RemovalPlan) -> io::Result<()>,
     mut report_verify_plan_file: impl FnMut(
         Option<&input::VerifyPlanFileInfo>,
@@ -155,9 +158,12 @@ fn run_with_plan_builder_and_reports(
             } else {
                 "Ctrl+D"
             };
-            eprintln!(
-                "Reading keep patterns from the terminal, one per line. Finish with {end_of_input}."
-            );
+            write_diagnostic(
+                diagnostics,
+                &format!(
+                    "Reading keep patterns from the terminal, one per line. Finish with {end_of_input}."
+                ),
+            )?;
         }
         patterns.extend(read_patterns(stdin.lock())?);
     }
@@ -203,13 +209,16 @@ fn run_with_plan_builder_and_reports(
         } else {
             "keep patterns"
         };
-        eprintln!(
-            "WARNING: No items matched the {conditions}. Everything under {} would be removed.",
-            escape_terminal_text(&display_root_path(plan.root()))
-        );
+        write_diagnostic(
+            diagnostics,
+            &format!(
+                "WARNING: No items matched the {conditions}. Everything under {} would be removed.",
+                escape_terminal_text(&display_root_path(plan.root()))
+            ),
+        )?;
     }
 
-    report_safety_guard_violations(&guard_violations);
+    report_safety_guard_violations(diagnostics, &guard_violations)?;
 
     if !guard_violations.is_empty() && !args.dry_run {
         if let Some(json_plan) = json_plan.as_deref() {
@@ -229,7 +238,10 @@ fn run_with_plan_builder_and_reports(
             json_output,
             run_notification(&args, &plan, true),
         )?;
-        eprintln!("Deletion rejected by safety guards; nothing was removed.");
+        write_diagnostic(
+            diagnostics,
+            "Deletion rejected by safety guards; nothing was removed.",
+        )?;
         return Ok(Outcome::NotExecuted);
     }
 
@@ -298,7 +310,10 @@ fn run_with_plan_builder_and_reports(
                 output.flush()?;
             }
             Err(error) if args.pager == PagerMode::Auto => {
-                eprintln!("Viewer unavailable: {error}. Using normal output.");
+                write_diagnostic(
+                    diagnostics,
+                    &format!("Viewer unavailable: {error}. Using normal output."),
+                )?;
                 output.write_all(document.text.as_bytes())?;
                 output.flush()?;
             }
@@ -349,7 +364,7 @@ fn run_with_plan_builder_and_reports(
         let has_summaries = keep_summary || delete_summary;
         if !json_output {
             write_confirmation_recap_with_selection(
-                &mut io::stderr().lock(),
+                &mut FallibleStderr::default(),
                 &plan,
                 has_summaries,
                 io::stderr().is_terminal() && console::colors_enabled_stderr(),
@@ -360,9 +375,10 @@ fn run_with_plan_builder_and_reports(
             match confirm_on_terminal(confirmation_prompt(has_summaries))? {
                 Some(confirmed) => confirmed,
                 None => {
-                    eprintln!(
-                        "No terminal is available to confirm deletion; nothing was removed. Use --dry-run to preview or --force to delete without confirmation."
-                    );
+                    write_diagnostic(
+                        diagnostics,
+                        "No terminal is available to confirm deletion; nothing was removed. Use --dry-run to preview or --force to delete without confirmation.",
+                    )?;
                     return Ok(Outcome::NotExecuted);
                 }
             }
@@ -416,7 +432,7 @@ fn write_run_notification(
     message: &str,
 ) -> io::Result<()> {
     if json_output {
-        let mut stderr = io::stderr().lock();
+        let mut stderr = FallibleStderr::default();
         writeln!(stderr, "{message}")?;
         stderr.flush()
     } else {
@@ -425,28 +441,42 @@ fn write_run_notification(
     }
 }
 
-fn report_safety_guard_violations(violations: &[SafetyGuardViolation]) {
+fn write_diagnostic(output: &mut impl Write, message: &str) -> io::Result<()> {
+    writeln!(output, "{message}")?;
+    output.flush()
+}
+
+fn report_safety_guard_violations(
+    output: &mut impl Write,
+    violations: &[SafetyGuardViolation],
+) -> io::Result<()> {
     for violation in violations {
         match violation {
             SafetyGuardViolation::RequireMatch => {
-                eprintln!(
-                    "SAFETY GUARD: --require-match rejected the plan because direct keep matches are 0."
-                );
+                write_diagnostic(
+                    output,
+                    "SAFETY GUARD: --require-match rejected the plan because direct keep matches are 0.",
+                )?;
             }
             SafetyGuardViolation::MaxDeleteItems { actual, maximum } => {
-                eprintln!(
-                    "SAFETY GUARD: --max-delete-items rejected the plan: {actual} deletion items exceed the maximum of {maximum}."
-                );
+                write_diagnostic(
+                    output,
+                    &format!(
+                        "SAFETY GUARD: --max-delete-items rejected the plan: {actual} deletion items exceed the maximum of {maximum}."
+                    ),
+                )?;
             }
         }
     }
+    Ok(())
 }
 
 /// Writes a final status message, keeping stdout reserved for JSON in JSON mode.
 fn report_status(output: &mut impl Write, json: bool, message: &str) -> io::Result<()> {
     if json {
-        eprintln!("{message}");
-        Ok(())
+        let mut stderr = FallibleStderr::default();
+        writeln!(stderr, "{message}")?;
+        stderr.flush()
     } else {
         writeln!(output, "{message}")
     }
@@ -477,6 +507,108 @@ mod tests {
 
         fn flush(&mut self) -> io::Result<()> {
             Ok(())
+        }
+    }
+
+    #[test]
+    fn diagnostic_failures_stop_before_confirmation_or_deletion() {
+        struct FailingDiagnostic {
+            bytes: Vec<u8>,
+            completed: usize,
+            fail_at: usize,
+            fail_flush: bool,
+        }
+
+        impl Write for FailingDiagnostic {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                if self.completed == self.fail_at && !self.fail_flush {
+                    return Err(io::Error::other("injected diagnostic write failure"));
+                }
+                self.bytes.extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                if self.completed == self.fail_at && self.fail_flush {
+                    return Err(io::Error::other("injected diagnostic flush failure"));
+                }
+                self.completed += 1;
+                Ok(())
+            }
+        }
+
+        for (extra, pattern, fail_at, preceding) in [
+            (vec![], "missing.txt", 0, ""),
+            (vec!["--require-match"], "missing.txt", 1, "WARNING:"),
+            (
+                vec!["--force", "--max-delete-items", "0"],
+                "keep.txt",
+                0,
+                "",
+            ),
+            (
+                vec!["--require-match"],
+                "missing.txt",
+                2,
+                "SAFETY GUARD: --require-match",
+            ),
+            (
+                vec!["--dry-run", "--require-match"],
+                "missing.txt",
+                1,
+                "WARNING:",
+            ),
+            (
+                vec!["--format", "json", "--require-match"],
+                "missing.txt",
+                1,
+                "WARNING:",
+            ),
+        ] {
+            for fail_flush in [false, true] {
+                let temp = assert_fs::TempDir::new().unwrap();
+                temp.child("keep.txt").write_str("keep").unwrap();
+                temp.child("remove.txt").write_str("remove").unwrap();
+                let mut arguments = vec![
+                    std::ffi::OsString::from("remove-except"),
+                    "--root".into(),
+                    temp.path().as_os_str().to_owned(),
+                    "--pager".into(),
+                    "never".into(),
+                    pattern.into(),
+                ];
+                arguments.extend(extra.iter().map(std::ffi::OsString::from));
+                let args = Args::try_parse_from(arguments).unwrap();
+                let mut output = Vec::new();
+                let mut diagnostics = FailingDiagnostic {
+                    bytes: Vec::new(),
+                    completed: 0,
+                    fail_at,
+                    fail_flush,
+                };
+                let error = super::run_with_plan_builder_and_reports(
+                    args,
+                    build_plan_with_options,
+                    &mut output,
+                    &mut diagnostics,
+                    |_, _| {
+                        assert_eq!(fail_at, 2, "diagnostic failure must stop before reporting");
+                        Ok(())
+                    },
+                    |_, _| Ok(()),
+                    |_| Ok(()),
+                    |_, _, _| Ok(()),
+                    |_| panic!("deletion report must not run"),
+                    |_| panic!("deletion must not run"),
+                )
+                .unwrap_err();
+                assert!(matches!(classify_run_error(error), CliError::Runtime(_)));
+                assert_eq!(diagnostics.completed, fail_at);
+                assert!(String::from_utf8_lossy(&diagnostics.bytes).contains(preceding));
+                assert!(!String::from_utf8_lossy(&output).contains("Are you sure"));
+                temp.child("keep.txt").assert("keep");
+                temp.child("remove.txt").assert("remove");
+            }
         }
     }
 
@@ -759,6 +891,7 @@ mod tests {
             args,
             build_plan_with_options,
             &mut output,
+            &mut io::sink(),
             |_, _| Ok(()),
             |_, _| Ok(()),
             |_| Ok(()),
@@ -815,6 +948,7 @@ mod tests {
             args,
             build_plan_with_options,
             &mut output,
+            &mut io::sink(),
             |_, _| Ok(()),
             |_, _| Ok(()),
             |_| Ok(()),
@@ -887,6 +1021,7 @@ mod tests {
                 args,
                 build_plan_with_options,
                 &mut output_writer,
+                &mut io::sink(),
                 |files, _| {
                     assert!(files.is_empty());
                     assert_eq!(

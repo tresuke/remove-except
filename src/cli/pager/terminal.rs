@@ -1,5 +1,5 @@
 use std::fs::{File, OpenOptions};
-use std::io;
+use std::io::{self, Write};
 
 use console::Key;
 
@@ -79,7 +79,10 @@ impl Drop for Terminal {
         if self.active {
             // Normal exits use finish(), where errors can prevent deletion.
             if let Err(error) = platform::restore(&self.input, &self.original) {
-                eprintln!("Failed to restore viewer terminal input: {error}");
+                let _ = writeln!(
+                    io::stderr().lock(),
+                    "Failed to restore viewer terminal input: {error}"
+                );
             }
         }
     }

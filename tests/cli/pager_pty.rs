@@ -1,5 +1,5 @@
 use std::fs::File;
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
@@ -39,6 +39,91 @@ struct Session {
     slave: File,
     original: libc::termios,
     output: String,
+}
+
+fn poll_until(
+    deadline: Instant,
+    mut now: impl FnMut() -> Instant,
+    mut poll: impl FnMut(i32) -> io::Result<i32>,
+) -> io::Result<i32> {
+    loop {
+        let remaining = deadline.saturating_duration_since(now());
+        let timeout = i32::try_from(remaining.as_nanos().div_ceil(1_000_000)).unwrap_or(i32::MAX);
+        match poll(timeout) {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {
+                if now() >= deadline {
+                    return Ok(0);
+                }
+            }
+            result => return result,
+        }
+    }
+}
+
+fn poll_pty(descriptor: &mut libc::pollfd, deadline: Instant) -> io::Result<i32> {
+    poll_until(deadline, Instant::now, |timeout| {
+        // descriptor references one valid PTY descriptor.
+        let ready = unsafe { libc::poll(descriptor, 1, timeout) };
+        if ready < 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(ready)
+        }
+    })
+}
+
+#[test]
+fn pty_poll_handles_interruptions_without_extending_deadline_or_hiding_errors() {
+    let start = Instant::now();
+    let deadline = start + Duration::from_secs(1);
+    let now = std::cell::Cell::new(start);
+    let mut timeouts = Vec::new();
+    let ready = poll_until(
+        deadline,
+        || now.get(),
+        |timeout| {
+            timeouts.push(timeout);
+            match timeouts.len() {
+                1 => {
+                    now.set(start + Duration::from_millis(400));
+                    Err(io::Error::from_raw_os_error(libc::EINTR))
+                }
+                2 => {
+                    now.set(start + Duration::from_millis(700));
+                    Err(io::Error::from_raw_os_error(libc::EINTR))
+                }
+                _ => Ok(1),
+            }
+        },
+    )
+    .unwrap();
+    assert_eq!(ready, 1);
+    assert_eq!(timeouts, [1000, 600, 300]);
+
+    now.set(start);
+    let mut calls = 0;
+    let timeout = poll_until(
+        deadline,
+        || now.get(),
+        |timeout| {
+            assert_eq!(timeout, 1000);
+            calls += 1;
+            assert_eq!(calls, 1, "poll must not be retried after the deadline");
+            now.set(deadline + Duration::from_millis(1));
+            Err(io::Error::from_raw_os_error(libc::EINTR))
+        },
+    )
+    .unwrap();
+    assert_eq!(timeout, 0);
+    assert_eq!(calls, 1);
+
+    let error = poll_until(
+        deadline,
+        || start,
+        |_| Err(io::Error::from_raw_os_error(libc::EBADF)),
+    )
+    .unwrap_err();
+    assert_eq!(error.raw_os_error(), Some(libc::EBADF));
 }
 
 impl Session {
@@ -212,9 +297,10 @@ impl Session {
                 events: libc::POLLIN,
                 revents: 0,
             };
-            // descriptor references one valid PTY descriptor.
-            let ready = unsafe { libc::poll(&mut descriptor, 1, 100) };
-            assert!(ready >= 0);
+            let deadline =
+                (Instant::now() + Duration::from_millis(100)).min(start + Duration::from_secs(10));
+            let ready = poll_pty(&mut descriptor, deadline)
+                .unwrap_or_else(|error| panic!("PTY poll failed before {what:?}: {error}"));
             if ready > 0 {
                 let mut bytes = [0; 16384];
                 match self.master.read(&mut bytes) {
@@ -265,9 +351,8 @@ impl Session {
                 events: libc::POLLIN,
                 revents: 0,
             };
-            // descriptor references one valid PTY descriptor.
-            let ready = unsafe { libc::poll(&mut descriptor, 1, 200) };
-            assert!(ready >= 0);
+            let ready = poll_pty(&mut descriptor, Instant::now() + Duration::from_millis(200))
+                .unwrap_or_else(|error| panic!("PTY poll failed while draining: {error}"));
             if ready == 0 {
                 return;
             }

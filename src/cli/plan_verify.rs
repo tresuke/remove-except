@@ -985,14 +985,25 @@ mod tests {
             .expect("set the plan fixture path for this measurement");
         let bytes = std::fs::read(path).expect("read the plan fixture");
         let start = std::time::Instant::now();
-        let plan = parse_saved_plan(&bytes).expect("parse the plan fixture");
+        let result = parse_saved_plan(&bytes);
         let elapsed = start.elapsed();
-        eprintln!(
-            "typed parser: {} bytes, {} keep items, {:.3} s",
-            bytes.len(),
-            plan.keep_items.len(),
-            elapsed.as_secs_f64()
-        );
-        std::hint::black_box(plan);
+        if std::env::var_os("REMOVE_EXCEPT_VERIFY_PLAN_EXPECT_DUPLICATE").is_some() {
+            let error = result.expect_err("the fixture must contain a duplicate key");
+            assert!(error.to_string().contains("duplicate object key"));
+            eprintln!(
+                "typed parser: {} bytes, duplicate rejected, {:.3} s",
+                bytes.len(),
+                elapsed.as_secs_f64()
+            );
+        } else {
+            let plan = result.expect("parse the plan fixture");
+            eprintln!(
+                "typed parser: {} bytes, {} keep items, {:.3} s",
+                bytes.len(),
+                plan.keep_items.len(),
+                elapsed.as_secs_f64()
+            );
+            std::hint::black_box(plan);
+        }
     }
 }
