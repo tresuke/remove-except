@@ -623,6 +623,14 @@ If an error occurs during deletion (exit code 1), the error report gives complet
 
 ## Versioning and Compatibility
 
+### Upgrading from v0.8.0 to v0.9.0
+
+- `--patterns-file <FILE>` adds a UTF-8 newline-delimited pattern file input, including directory, glob, BOM, NUL, CRLF, and size-limit validation.
+- `--verify-plan <FILE>` compares a saved schema 2 plan with a plan rebuilt from current arguments during `--dry-run`. It reports verification differences with exit code `3` and does not use saved conditions or paths as the current selection.
+- Previews now escape unsafe bidirectional controls and other control characters in human-readable diagnostics and paths. JSON retains original path text.
+- If a recursive directory deletion fails, stderr reports completed, failed, and not-started top-level deletion operations. It may already have removed some descendants and does not roll back or guarantee a descendant count.
+- Plan verification and pattern-file changes add backward-compatible CLI features. Review every item with `--dry-run` and without `--summary` before deletion.
+
 ### Upgrading from v0.7.2 to v0.8.0
 
 - `--verify-plan <FILE>` compares a saved schema 2 plan with a plan rebuilt from current arguments in `--dry-run` mode. It does not use saved conditions or paths, does not change the JSON schema, and does not guarantee a filesystem snapshot or object identity. Verification differences use exit code `3`; status notifications are added to successful completion, guard-rejection, and viewer-cancellation paths.
