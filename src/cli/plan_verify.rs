@@ -8,7 +8,7 @@ use serde::de::{self, DeserializeSeed, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 
 use super::error::InputError;
-use super::paths::escape_input_diagnostic;
+use super::paths::{escape_input_diagnostic, truncate_input_diagnostic};
 use super::selection::Selection;
 
 const SCHEMA_VERSION: u64 = 2;
@@ -246,6 +246,45 @@ fn validate_integrity(plan: &SavedPlan) -> Result<()> {
         }
     }
     for path in delete.keys() {
+        let mut ancestor = *path;
+        while let Some((parent, _)) = ancestor.rsplit_once('/') {
+            if let Some(keep_type) = keep.get(parent)
+                && *keep_type != "directory"
+            {
+                return Err(InputError(
+                    "Plan file delete_items contains a descendant of a kept non-directory item"
+                        .to_owned(),
+                )
+                .into());
+            }
+            ancestor = parent;
+        }
+        let mut ancestor = *path;
+        while let Some((parent, _)) = ancestor.rsplit_once('/') {
+            if let Some(delete_type) = delete.get(parent) {
+                if *delete_type != "directory" {
+                    return Err(InputError(
+                        "Plan file delete_items contains a descendant of a non-directory item"
+                            .to_owned(),
+                    )
+                    .into());
+                }
+            } else if let Some(keep_type) = keep.get(parent) {
+                if *keep_type != "directory" {
+                    return Err(InputError(
+                        "Plan file delete_items contains a descendant of a kept non-directory item"
+                            .to_owned(),
+                    )
+                    .into());
+                }
+            } else {
+                return Err(InputError(
+                    "Plan file delete_items is missing a required ancestor".to_owned(),
+                )
+                .into());
+            }
+            ancestor = parent;
+        }
         if has_non_directory_delete_ancestor(path, &delete) {
             return Err(InputError(
                 "Plan file delete_items contains a descendant of a non-directory item".to_owned(),
@@ -348,21 +387,21 @@ fn parse_saved_timestamp(value: &str) -> Result<Timestamp> {
     if !value.is_ascii() || !value.ends_with('Z') || value.as_bytes().contains(&b'.') {
         return Err(InputError(format!(
             "Plan file has an invalid UTC selection boundary {}",
-            escape_input_diagnostic(value)
+            super::paths::truncate_input_diagnostic(value)
         ))
         .into());
     }
     let timestamp = value.parse::<Timestamp>().map_err(|error| {
         anyhow::Error::from(InputError(format!(
             "Plan file has an invalid UTC selection boundary {}: {}",
-            escape_input_diagnostic(value),
-            super::paths::escape_input_diagnostic(&error.to_string())
+            super::paths::truncate_input_diagnostic(value),
+            super::paths::truncate_input_diagnostic(&error.to_string())
         )))
     })?;
     if timestamp.to_string() != value {
         return Err(InputError(format!(
             "Plan file has an invalid UTC selection boundary {}",
-            escape_input_diagnostic(value)
+            super::paths::truncate_input_diagnostic(value)
         ))
         .into());
     }
@@ -371,7 +410,7 @@ fn parse_saved_timestamp(value: &str) -> Result<Timestamp> {
     if timestamp < min || timestamp >= max {
         return Err(InputError(format!(
             "Plan file UTC selection boundary is outside the supported range: {}",
-            escape_input_diagnostic(value)
+            truncate_input_diagnostic(value)
         ))
         .into());
     }
@@ -1057,7 +1096,10 @@ fn write_omitted_count(report: &mut String, total: usize) {
 
 #[cfg(test)]
 mod tests {
-    use super::{SavedPlan, parse_saved_plan, parse_saved_timestamp};
+    use super::{
+        ChangeCategory, ItemChange, ItemSection, ItemState, SavedPlan, classify_change,
+        parse_saved_plan, parse_saved_timestamp,
+    };
 
     fn valid_plan() -> &'static str {
         #[cfg(windows)]
@@ -1133,6 +1175,10 @@ mod tests {
         let missing = valid_plan().replace("\"modified_before\": null,", "");
         assert!(parse_saved_plan(missing.as_bytes()).is_err());
 
+        let too_many_direct_matches =
+            valid_plan().replace("\"direct_match_count\": 1", "\"direct_match_count\": 2");
+        assert!(parse_saved_plan(too_many_direct_matches.as_bytes()).is_err());
+
         let overlap = valid_plan().replace(
             "\"keep_items\": [{\"relative_path\":\"keep.txt\",\"type\":\"file\"}]",
             "\"keep_items\": [{\"relative_path\":\"remove.txt\",\"type\":\"file\"}]",
@@ -1195,6 +1241,24 @@ mod tests {
     }
 
     #[test]
+    fn rejects_delete_items_missing_required_ancestors() {
+        let missing = valid_plan()
+            .replace(
+                "\"delete_items\": [{\"relative_path\":\"remove.txt\",\"type\":\"file\"}]",
+                "\"delete_items\": [{\"relative_path\":\"a/b/c\",\"type\":\"file\"}]",
+            )
+            .replace(
+                "\"delete_roots\": [{\"relative_path\":\"remove.txt\",\"type\":\"file\"}]",
+                "\"delete_roots\": [{\"relative_path\":\"a/b/c\",\"type\":\"file\"}]",
+            );
+        let error = parse_saved_plan(missing.as_bytes()).unwrap_err();
+        assert!(
+            error.to_string().contains("missing a required ancestor"),
+            "{error}"
+        );
+    }
+
+    #[test]
     fn rejects_keep_items_missing_required_ancestors() {
         let missing = valid_plan().replace(
             "\"keep_items\": [{\"relative_path\":\"keep.txt\",\"type\":\"file\"}]",
@@ -1205,6 +1269,47 @@ mod tests {
             error.to_string().contains("missing a required ancestor"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn permits_keep_directory_with_delete_child() {
+        let valid = valid_plan()
+            .replace(
+                "\"keep_items\": [{\"relative_path\":\"keep.txt\",\"type\":\"file\"}]",
+                "\"keep_items\": [{\"relative_path\":\"dir\",\"type\":\"directory\"},{\"relative_path\":\"dir/keep.txt\",\"type\":\"file\"}]",
+            )
+            .replace(
+                "\"delete_items\": [{\"relative_path\":\"remove.txt\",\"type\":\"file\"}]",
+                "\"delete_items\": [{\"relative_path\":\"dir/remove.txt\",\"type\":\"file\"}]",
+            )
+            .replace(
+                "\"delete_roots\": [{\"relative_path\":\"remove.txt\",\"type\":\"file\"}]",
+                "\"delete_roots\": [{\"relative_path\":\"dir/remove.txt\",\"type\":\"file\"}]",
+            );
+        assert!(parse_saved_plan(valid.as_bytes()).is_ok());
+    }
+
+    #[test]
+    fn rejects_delete_descendants_of_kept_non_directory_items() {
+        for keep_type in ["file", "symlink"] {
+            let invalid = valid_plan()
+                .replace(
+                    "\"keep_items\": [{\"relative_path\":\"keep.txt\",\"type\":\"file\"}]",
+                    &format!(
+                        "\"keep_items\": [{{\"relative_path\":\"a\",\"type\":\"{keep_type}\"}}]"
+                    ),
+                )
+                .replace(
+                    "\"delete_items\": [{\"relative_path\":\"remove.txt\",\"type\":\"file\"}]",
+                    "\"delete_items\": [{\"relative_path\":\"a/b\",\"type\":\"file\"}]",
+                )
+                .replace(
+                    "\"delete_roots\": [{\"relative_path\":\"remove.txt\",\"type\":\"file\"}]",
+                    "\"delete_roots\": [{\"relative_path\":\"a/b\",\"type\":\"file\"}]",
+                );
+            let error = parse_saved_plan(invalid.as_bytes()).unwrap_err();
+            assert!(error.to_string().contains("kept non-directory"), "{error}");
+        }
     }
 
     #[test]
@@ -1252,6 +1357,69 @@ mod tests {
                 "\"delete_roots\": [{\"relative_path\":\"dir\",\"type\":\"directory\"}]",
             );
         assert!(parse_saved_plan(descendant_of_symlink.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn classify_change_covers_each_required_category() {
+        let keep = ItemState {
+            item_type: "file".to_owned(),
+            section: ItemSection::Keep,
+            is_delete_root: false,
+        };
+        let delete = ItemState {
+            item_type: "file".to_owned(),
+            section: ItemSection::Delete,
+            is_delete_root: true,
+        };
+        let directory = ItemState {
+            item_type: "directory".to_owned(),
+            section: ItemSection::Keep,
+            is_delete_root: false,
+        };
+        assert!(matches!(
+            classify_change(&ItemChange {
+                path: "a".to_owned(),
+                saved: Some(keep.clone()),
+                current: Some(delete.clone()),
+            }),
+            ChangeCategory::KeepDelete
+        ));
+        assert!(matches!(
+            classify_change(&ItemChange {
+                path: "a".to_owned(),
+                saved: Some(directory.clone()),
+                current: Some(keep.clone()),
+            }),
+            ChangeCategory::Type
+        ));
+        assert!(matches!(
+            classify_change(&ItemChange {
+                path: "a".to_owned(),
+                saved: Some(delete.clone()),
+                current: Some(ItemState {
+                    item_type: "file".to_owned(),
+                    section: ItemSection::Delete,
+                    is_delete_root: false,
+                }),
+            }),
+            ChangeCategory::DeleteRoot
+        ));
+        assert!(matches!(
+            classify_change(&ItemChange {
+                path: "a".to_owned(),
+                saved: None,
+                current: Some(delete.clone()),
+            }),
+            ChangeCategory::CurrentOnly
+        ));
+        assert!(matches!(
+            classify_change(&ItemChange {
+                path: "a".to_owned(),
+                saved: Some(delete),
+                current: None,
+            }),
+            ChangeCategory::SavedOnly
+        ));
     }
 
     #[test]
@@ -1486,10 +1654,10 @@ mod tests {
             "{message}"
         );
 
-        let control = parse_saved_timestamp("2026\n2027Z").unwrap_err();
-        let control_message = control.to_string();
-        assert!(control_message.contains(r"\n"), "{control_message}");
-        assert!(!control_message.contains('\n'), "{control_message}");
+        let control_error = parse_saved_timestamp("2026\n2027Z").unwrap_err();
+        let diagnostic = super::super::error::format_anyhow_diagnostic(&control_error);
+        assert!(diagnostic.contains(r"\n"), "{diagnostic}");
+        assert!(!diagnostic.contains("2026\n2027Z"), "{diagnostic}");
     }
 
     #[test]
