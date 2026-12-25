@@ -4,7 +4,6 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use remove_except::{PlanOptions, PlannedItem, RemovalPlan, build_plan_with_options};
 
-use super::FallibleStderr;
 use super::args::{Args, Layout, OutputFormat, PagerMode, SummarySection};
 use super::confirmation::{
     confirm_deletion, confirm_on_terminal, confirmation_prompt,
@@ -19,6 +18,7 @@ use super::paths::{display_root_path, escape_terminal_text, resolve_root};
 use super::plan_verify;
 use super::safety::{self, SafetyGuardViolation};
 use super::selection;
+use super::{FallibleStderr, FallibleStdout};
 
 /// Result of a run that did not fail.
 #[derive(Debug, Eq, PartialEq)]
@@ -31,7 +31,24 @@ pub(crate) enum Outcome {
 }
 
 pub(super) fn run(args: Args) -> Result<Outcome> {
-    run_with_plan_builder(args, build_plan_with_options, &mut io::stdout())
+    if args.format == OutputFormat::Json {
+        return run_with_plan_builder(args, build_plan_with_options, &mut io::stdout());
+    }
+
+    let mut output = FallibleStdout::default();
+    let mut completion_output = io::stdout();
+    run_with_plan_builder_and_remover_and_file_report(
+        args,
+        build_plan_with_options,
+        &mut output,
+        |files, plan| {
+            let mut stderr = FallibleStderr::default();
+            input::write_pattern_file_report(&mut stderr, files, plan)
+        },
+        |summary| writeln!(FallibleStderr::default(), "{summary}"),
+        deletion::remove_item,
+        Some(&mut completion_output),
+    )
 }
 
 fn run_with_plan_builder(
@@ -65,6 +82,7 @@ fn run_with_plan_builder_and_remover(
         },
         report_deletion,
         remove,
+        None,
     )
 }
 
@@ -75,6 +93,7 @@ fn run_with_plan_builder_and_remover_and_file_report(
     report_pattern_files: impl FnMut(&[input::PatternFileInfo], &RemovalPlan) -> io::Result<()>,
     report_deletion: impl FnMut(&str) -> io::Result<()>,
     remove: impl FnMut(&PlannedItem) -> io::Result<()>,
+    completion_output: Option<&mut dyn Write>,
 ) -> Result<Outcome> {
     run_with_plan_builder_and_reports(
         args,
@@ -94,6 +113,7 @@ fn run_with_plan_builder_and_remover_and_file_report(
         write_run_notification,
         report_deletion,
         remove,
+        completion_output,
     )
 }
 
@@ -112,6 +132,7 @@ fn run_with_plan_builder_and_reports(
     mut report_notification: impl FnMut(&mut dyn Write, bool, &str) -> io::Result<()>,
     report_deletion: impl FnMut(&str) -> io::Result<()>,
     remove: impl FnMut(&PlannedItem) -> io::Result<()>,
+    completion_output: Option<&mut dyn Write>,
 ) -> Result<Outcome> {
     let json_output = args.format == OutputFormat::Json;
     let selection = selection::resolve(&args)?;
@@ -393,7 +414,12 @@ fn run_with_plan_builder_and_reports(
 
     deletion::execute(plan.delete_roots(), report_deletion, remove)?;
 
-    report_status(output, json_output, "Removal complete.")?;
+    match completion_output {
+        Some(completion_output) => {
+            report_status(completion_output, json_output, "Removal complete.")?
+        }
+        None => report_status(output, json_output, "Removal complete.")?,
+    }
     Ok(Outcome::Completed)
 }
 
@@ -472,7 +498,7 @@ fn report_safety_guard_violations(
 }
 
 /// Writes a final status message, keeping stdout reserved for JSON in JSON mode.
-fn report_status(output: &mut impl Write, json: bool, message: &str) -> io::Result<()> {
+fn report_status(output: &mut (impl Write + ?Sized), json: bool, message: &str) -> io::Result<()> {
     if json {
         let mut stderr = FallibleStderr::default();
         writeln!(stderr, "{message}")?;
@@ -600,6 +626,7 @@ mod tests {
                     |_, _, _| Ok(()),
                     |_| panic!("deletion report must not run"),
                     |_| panic!("deletion must not run"),
+                    None,
                 )
                 .unwrap_err();
                 assert!(matches!(classify_run_error(error), CliError::Runtime(_)));
@@ -609,6 +636,69 @@ mod tests {
                 temp.child("keep.txt").assert("keep");
                 temp.child("remove.txt").assert("remove");
             }
+        }
+    }
+
+    #[test]
+    fn stdout_write_and_flush_failures_stop_before_confirmation_or_deletion() {
+        struct FailingOutput {
+            fail_write: bool,
+            fail_flush: bool,
+        }
+
+        impl Write for FailingOutput {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                if self.fail_write {
+                    return Err(io::Error::other("injected stdout write failure"));
+                }
+                Ok(bytes.len())
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                if self.fail_flush {
+                    return Err(io::Error::other("injected stdout flush failure"));
+                }
+                Ok(())
+            }
+        }
+
+        for (extra, fail_write, fail_flush) in [
+            (&[][..], true, false),
+            (&["--force"][..], false, true),
+            (&["--dry-run"][..], true, false),
+        ] {
+            let temp = assert_fs::TempDir::new().unwrap();
+            temp.child("remove.txt").write_str("remove").unwrap();
+            let mut arguments = vec![
+                std::ffi::OsString::from("remove-except"),
+                "--root".into(),
+                temp.path().as_os_str().to_owned(),
+                "--pager".into(),
+                "never".into(),
+                "missing.txt".into(),
+            ];
+            arguments.extend(extra.iter().map(std::ffi::OsString::from));
+            let args = Args::try_parse_from(arguments).unwrap();
+            let mut output = FailingOutput {
+                fail_write,
+                fail_flush,
+            };
+            let mut removal_calls = 0;
+            let error = super::run_with_plan_builder_and_remover(
+                args,
+                build_plan_with_options,
+                &mut output,
+                |_| Ok(()),
+                |_| {
+                    removal_calls += 1;
+                    Ok(())
+                },
+            )
+            .unwrap_err();
+
+            assert!(matches!(classify_run_error(error), CliError::Runtime(_)));
+            assert_eq!(removal_calls, 0, "{extra:?}");
+            temp.child("remove.txt").assert("remove");
         }
     }
 
@@ -810,6 +900,7 @@ mod tests {
                 remover_called = true;
                 Ok(())
             },
+            None,
         )
         .unwrap_err();
 
@@ -863,6 +954,7 @@ mod tests {
             },
             |_| panic!("dry-run does not report deletion"),
             |_| panic!("dry-run does not remove items"),
+            None,
         )
         .unwrap();
 
@@ -901,12 +993,51 @@ mod tests {
                 remover_called = true;
                 Ok(())
             },
+            None,
         )
         .unwrap_err();
 
         assert!(matches!(classify_run_error(error), CliError::Runtime(_)));
         assert!(!remover_called);
         temp.child("remove.txt").assert("remove");
+    }
+
+    #[test]
+    fn post_delete_completion_uses_separate_output() {
+        let temp = assert_fs::TempDir::new().unwrap();
+        temp.child("keep.txt").write_str("keep").unwrap();
+        temp.child("remove.txt").write_str("remove").unwrap();
+        let args = Args::try_parse_from(vec![
+            std::ffi::OsString::from("remove-except"),
+            "--root".into(),
+            temp.path().as_os_str().to_owned(),
+            "--pager".into(),
+            "never".into(),
+            "--force".into(),
+            "keep.txt".into(),
+        ])
+        .unwrap();
+        let mut output = Vec::new();
+        let mut completion_output = Vec::new();
+
+        let outcome = run_with_plan_builder_and_remover_and_file_report(
+            args,
+            build_plan_with_options,
+            &mut output,
+            |_, _| Ok(()),
+            |_| Ok(()),
+            |item| std::fs::remove_file(item.path()),
+            Some(&mut completion_output),
+        )
+        .unwrap();
+
+        assert_eq!(outcome, super::Outcome::Completed);
+        assert!(!String::from_utf8_lossy(&output).contains("Removal complete."));
+        assert_eq!(
+            String::from_utf8(completion_output).unwrap(),
+            "Removal complete.\n"
+        );
+        assert!(!temp.path().join("remove.txt").exists());
     }
 
     #[test]
@@ -955,6 +1086,7 @@ mod tests {
             |_, _, _| Ok(()),
             |_| Ok(()),
             |item| std::fs::remove_file(item.path()),
+            None,
         )
         .unwrap_err();
 
@@ -1050,6 +1182,7 @@ mod tests {
                 },
                 |_| panic!("dry-run does not report deletion"),
                 |_| panic!("dry-run does not remove items"),
+                None,
             )
             .unwrap();
 

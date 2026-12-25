@@ -63,6 +63,44 @@ impl Write for FallibleStderr {
     }
 }
 
+#[derive(Default)]
+struct FallibleStdout {
+    #[cfg(unix)]
+    file: Option<std::fs::File>,
+}
+
+impl Write for FallibleStdout {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsFd;
+            if self.file.is_none() {
+                // Stdout suppresses EBADF; a duplicated descriptor preserves write failures.
+                self.file = Some(io::stdout().as_fd().try_clone_to_owned()?.into());
+            }
+            self.file.as_mut().expect("stdout was opened").write(bytes)
+        }
+        #[cfg(not(unix))]
+        {
+            io::stdout().write(bytes)
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        #[cfg(unix)]
+        {
+            match self.file.as_mut() {
+                Some(file) => file.flush(),
+                None => Ok(()),
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            io::stdout().flush()
+        }
+    }
+}
+
 pub(crate) fn sanitize_clap_error(error: clap::Error) -> clap::Error {
     error::sanitize_clap_error(error)
 }
