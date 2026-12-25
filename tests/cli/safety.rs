@@ -2,6 +2,72 @@ use super::*;
 use assert_fs::prelude::*;
 
 #[test]
+fn unreadable_stdout_stops_before_confirmation_or_deletion() {
+    assert_unreadable_stdout_stops_before_execution(&[]);
+}
+
+#[test]
+fn unreadable_stdout_with_force_stops_before_deletion() {
+    assert_unreadable_stdout_stops_before_execution(&["--force"]);
+}
+
+#[test]
+fn unreadable_stdout_in_dry_run_stops_with_runtime_error() {
+    assert_unreadable_stdout_stops_before_execution(&["--dry-run"]);
+}
+
+#[test]
+fn unreadable_json_stdout_stops_before_confirmation_or_deletion() {
+    assert_unreadable_stdout_stops_before_execution(&["--format", "json"]);
+}
+
+#[test]
+fn unreadable_json_stdout_with_force_stops_before_deletion() {
+    assert_unreadable_stdout_stops_before_execution(&["--format", "json", "--force"]);
+}
+
+fn assert_unreadable_stdout_stops_before_execution(extra_args: &[&str]) {
+    use std::io::Read;
+    use std::process::{Command as ProcessCommand, Stdio};
+
+    let temp = assert_fs::TempDir::new().unwrap();
+    temp.child("remove.txt").write_str("remove").unwrap();
+    let output_file = assert_fs::NamedTempFile::new("readonly-stdout").unwrap();
+    output_file.write_str("").unwrap();
+    let readonly = std::fs::File::open(output_file.path()).unwrap();
+    let input_file = assert_fs::NamedTempFile::new("confirmation-input").unwrap();
+    input_file.write_str("y\n").unwrap();
+    let mut input = std::fs::File::open(input_file.path()).unwrap();
+
+    let result = ProcessCommand::new(assert_cmd::cargo::cargo_bin("remove-except"))
+        .current_dir(temp.path())
+        .args(["--pager", "never"])
+        .args(extra_args)
+        .arg("missing.txt")
+        .stdout(Stdio::from(readonly))
+        .stdin(Stdio::from(input.try_clone().unwrap()))
+        .stderr(Stdio::piped())
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(1), "{extra_args:?}: {result:?}");
+    assert!(
+        String::from_utf8_lossy(&result.stderr).contains("Error:"),
+        "{extra_args:?}: output failure was not reported"
+    );
+    assert!(
+        !String::from_utf8_lossy(&result.stderr).contains("[y/N]"),
+        "{extra_args:?}: confirmation was requested"
+    );
+    let mut remaining = String::new();
+    input.read_to_string(&mut remaining).unwrap();
+    assert_eq!(
+        remaining, "y\n",
+        "{extra_args:?}: confirmation input consumed"
+    );
+    temp.child("remove.txt").assert("remove");
+}
+
+#[test]
 fn pre_deletion_diagnostic_write_failure_exits_without_deleting() {
     for (args, json) in [
         (vec!["--pager", "never", "missing.txt"], false),
