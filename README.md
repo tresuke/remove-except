@@ -147,6 +147,7 @@ This README documents the source in this repository. Published releases and the 
 | `-f`, `--force` | Skips the confirmation prompt, not validation or safety guards ([confirmation flow](#display-and-execution)). |
 | `--patterns-from-stdin` | Reads keep patterns from standard input, one per line, and combines them with other patterns using OR semantics ([details](#patterns-from-standard-input)). |
 | `--patterns-file <PATH>` | Reads keep patterns from a regular file; repeatable up to 256 times with a 1 MiB cumulative raw-byte limit ([details](#patterns-from-files)). |
+| `--verify-plan <FILE>` | Compares a saved schema 2 plan with a plan rebuilt from current arguments; requires `--dry-run` and accepts one file up to 16 MiB ([details](#plan-verification)). |
 | `--require-match` | Rejects deletion when no item directly matches all keep conditions ([safety guards](#safety-guards)). |
 | `--max-delete-items <N>` | Limits the number of deletion targets ([safety guards](#safety-guards)). |
 | `--modified-since <DATE_TIME>` | Modification-time lower bound, inclusive ([details](#keeping-by-modification-time)). |
@@ -559,7 +560,7 @@ Each item has `relative_path` (a `/`-separated path relative to the processing d
 
 Size bounds are JSON integers. JavaScript `Number` cannot represent every integer above `Number.MAX_SAFE_INTEGER` (2^53−1) exactly; use arbitrary-precision integers when handling values in that range.
 
-`--format json` output is the pre-deletion plan, not the result of execution. The following applies when there are no other argument or runtime errors.
+`--format json` output is the pre-deletion plan, not the result of execution. It contains no status labels, legends, colors, or warnings; warnings, prompts, and status notifications are written to stderr. The following applies when there are no other argument or runtime errors.
 
 | Execution | On a guard violation |
 | --- | --- |
@@ -589,14 +590,32 @@ $plan.delete_items | Where-Object type -eq 'file' | ForEach-Object relative_path
 
 When reading JSON in PowerShell, also check that it is decoded as UTF-8. See “Patterns from Standard Input” for the configuration example.
 
+### Plan Verification
+
+`--verify-plan <FILE>` is available only with `--dry-run` and may be specified once. It reads a saved schema 2 JSON plan, limited to 16 MiB, validates its required keys, types, and item-list consistency, and rejects duplicate object keys at every depth—including inside otherwise ignored fields. Unknown keys in `selection` are rejected; duplicate-free unknown top-level and item fields are ignored. Missing or invalid input exits with code 2; an opened-handle inspection or read I/O failure exits with code 1.
+
+The saved-plan `root` must be non-empty and contain no NUL character. Saved-plan item arrays must be in UTF-8 byte order by relative path. Item paths must be non-empty relative paths that contain no absolute path, `.`, `..`, empty component, or NUL character. Windows uses `/` as the path separator and does not accept backslashes in item paths. UTC time boundaries must use canonical second-precision `Z` notation and stay within the supported range; when both sides of a time or size range are present, an empty or reversed range is rejected. `size_below: 0` is also rejected.
+
+Plans from published v0.5.1 use schema 2 but omit file-size boundary keys; missing size keys are accepted for compatibility. Missing guard fields are also accepted, but present fields must have valid types: `guards.require_match` is boolean, `guards.max_delete_items` is a non-negative integer or explicit `null`, and `guard_violations` is an array of strings.
+
+The saved plan is used only for comparison and does not satisfy the ordinary requirement for a keep pattern or time/size bound. The current plan is rebuilt from the current positional patterns, pattern files, standard input, and time/size conditions; saved selection values and paths never become keep conditions or deletion targets. Root, selection, direct-match count, and item membership/type/delete-root membership are compared. Pattern strings are compared as a set, ignoring order and duplicates. `guards` and `guard_violations` are not compared. A match exits `0`; differences exit `3`. Viewer cancellation also exits `3`; output and terminal errors take precedence and exit `1`.
+
+The difference report includes added and removed deletion-root counts. Newly targeted deletion examples identify changes from KEEP to DELETE and whether the item type changed, or indicate that the item exists only in the current plan. Examples are limited to the first 10 in UTF-8 byte order, with an omitted count.
+
+Comparison results are written to stderr after the viewer closes. Stdout remains the ordinary current plan, including the unchanged JSON schema 2 object. Status notifications are also emitted when `--verify-plan` is not used: after successful display, safety-guard rejection, or viewer cancellation. Human-readable status notifications go to stdout; in JSON mode they remain on stderr. A required write failure before deletion exits `1` and prevents confirmation/deletion; a completion-message failure after deletion exits `1` but cannot undo completed deletions.
+
+The plan file's name and resolved target are checked against the current `delete_items`, after any pattern-file warnings. A warning does not keep the file or stop deletion. Save plans outside the processing root when possible. Do not redirect stdout to the same file passed to `--verify-plan`, because the shell can truncate that file before the command reads it.
+
+Verification is a comparison, not a filesystem snapshot or object-identity guarantee. It does not compare contents, file IDs, individual sizes or modification times, or changes made after comparison. For example, items added beneath a deletion-root directory may still be removed recursively. A `type: file` entry does not distinguish regular files from special files. Review the current full plan with `--dry-run` and without `--summary`; a matching saved plan is not authorization to delete.
+
 ### Exit Codes
 
 | Exit code | Meaning |
 | --- | --- |
 | `0` | The plan was shown, deletion completed (including when there was nothing to delete), a completion script was generated, or help/version was shown. |
-| `1` | Runtime error, such as a scan, metadata retrieval, pattern-file reading after opening or handle inspection, time-zone detection or deletion failure, non-Unicode path, viewer/terminal error, or completion script output failure. |
-| `2` | Invalid arguments, standard input or pattern-file input (including inaccessible or non-regular files), processing directory, patterns, modification times, or file sizes. |
-| `3` | Nothing was deleted because viewing or confirmation was cancelled, or no terminal was available to confirm. Normal and `--force` safety guard violations also use this code. |
+| `1` | Runtime error, such as a scan, metadata retrieval, input-file reading after opening or handle inspection, time-zone detection or deletion failure, non-Unicode path, viewer/terminal or output/notification error, or completion script output failure. |
+| `2` | Invalid arguments, standard input, pattern-file or verification-plan input (including inaccessible/non-regular files, malformed plans, duplicate JSON keys, or the 16 MiB limit), processing directory, patterns, modification times, or file sizes. |
+| `3` | Nothing was deleted because verification found differences, viewing or confirmation was cancelled, or no terminal was available to confirm. Normal and `--force` safety guard violations also use this code. |
 
 A dry-run guard violation does not itself change the exit code. JSON or successful human output exits `0`; viewer cancellation exits `3`, and viewer startup or terminal errors exit `1`.
 
@@ -606,6 +625,7 @@ If an error occurs during deletion (exit code 1), the error report gives complet
 
 ### Upgrading from v0.7.2 to v0.8.0
 
+- `--verify-plan <FILE>` compares a saved schema 2 plan with a plan rebuilt from current arguments in `--dry-run` mode. It does not use saved conditions or paths, does not change the JSON schema, and does not guarantee a filesystem snapshot or object identity. Verification differences use exit code `3`; status notifications are added to successful completion, guard-rejection, and viewer-cancellation paths.
 - A time-zone dependency update corrects some POSIX rule-year boundary conversions. For example, with `TZ=STD9DST8,0/-2,1/1`, `1994-12-31T23:00` resolves to `1995-01-01T07:00:00Z` instead of `08:00:00Z`. This can change keep/delete results for modification-time filters. Review every item with `--dry-run` and without `--summary` before deleting.
 - Directory traversal now uses walkdir 3.1, whose traversal is more robust against renames and replacements during traversal through operations relative to parent-directory handles. This is not a filesystem snapshot, and the tool does not guarantee that an item deleted is the same item present when the plan was created. Open directory handles are used in proportion to nesting depth; if the operating system's per-process resource limit is reached, planning fails before preview or deletion (exit code 1). The C-compiler build step in walkdir 3.1.0 is for DragonFly; it adds no C-compiler requirement to supported builds or release targets on Windows and Ubuntu.
 - Human-readable CLI output now renders bidirectional controls in paths visibly, for example `a\u{202e}b`. The original path and deletion targets are unchanged, and JSON retains the original path.

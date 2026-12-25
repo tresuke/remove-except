@@ -12,17 +12,56 @@ mod input;
 mod json;
 mod pager;
 mod paths;
+mod plan_verify;
 mod run;
 mod safety;
 mod selection;
 
-use std::io;
+use std::io::{self, Write};
 
 use clap::CommandFactory;
 use remove_except::ValidationError;
 
 use self::error::InputError;
 pub(crate) use self::run::Outcome;
+
+#[derive(Default)]
+struct FallibleStderr {
+    #[cfg(unix)]
+    file: Option<std::fs::File>,
+}
+
+impl Write for FallibleStderr {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsFd;
+            if self.file.is_none() {
+                // Stderr suppresses EBADF; a duplicated descriptor preserves write failures.
+                self.file = Some(io::stderr().as_fd().try_clone_to_owned()?.into());
+            }
+            self.file.as_mut().expect("stderr was opened").write(bytes)
+        }
+        #[cfg(not(unix))]
+        {
+            io::stderr().write(bytes)
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        #[cfg(unix)]
+        {
+            match self.file.as_mut() {
+                Some(file) => file.flush(),
+                None => Ok(()),
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            io::stderr().flush()
+        }
+    }
+}
 
 pub(crate) fn sanitize_clap_error(error: clap::Error) -> clap::Error {
     error::sanitize_clap_error(error)

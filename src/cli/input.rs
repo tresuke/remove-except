@@ -11,6 +11,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 pub(super) const MAX_PATTERN_FILE_BYTES: usize = 1024 * 1024;
+pub(super) const MAX_VERIFY_PLAN_BYTES: usize = 16 * 1024 * 1024;
 const MAX_FILE_DETAILS: usize = 10;
 
 #[derive(Debug)]
@@ -18,6 +19,13 @@ pub(super) struct PatternFileInfo {
     path: PathBuf,
     pattern_count: usize,
     byte_count: usize,
+    name_path: Option<PathBuf>,
+    resolved_path: Option<PathBuf>,
+}
+
+#[derive(Debug)]
+pub(super) struct VerifyPlanFileInfo {
+    path: PathBuf,
     name_path: Option<PathBuf>,
     resolved_path: Option<PathBuf>,
 }
@@ -40,6 +48,96 @@ pub(super) fn read_pattern_files(
     startup_directory: &Path,
 ) -> Result<(Vec<String>, Vec<PatternFileInfo>)> {
     read_pattern_files_with_opener(paths, startup_directory, open_input_file)
+}
+
+pub(super) fn read_verify_plan_file(
+    path: &Path,
+    startup_directory: &Path,
+) -> Result<(Vec<u8>, VerifyPlanFileInfo)> {
+    read_verify_plan_file_with_hooks(
+        path,
+        startup_directory,
+        open_input_file,
+        opened_file_is_regular,
+        read_verify_plan_bytes,
+    )
+}
+
+fn read_verify_plan_file_with_hooks(
+    path: &Path,
+    startup_directory: &Path,
+    mut open: impl FnMut(&Path) -> io::Result<File>,
+    mut inspect: impl FnMut(&File) -> io::Result<bool>,
+    read: impl FnOnce(File) -> io::Result<Vec<u8>>,
+) -> Result<(Vec<u8>, VerifyPlanFileInfo)> {
+    if is_drive_relative_path(path) {
+        return Err(InputError(format!(
+            "Drive-relative plan file paths are not supported: {}",
+            escape_input_diagnostic(&path.to_string_lossy())
+        ))
+        .into());
+    }
+
+    let absolute_path = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        startup_directory.join(path)
+    };
+    let displayed_path = escape_input_diagnostic(&path.to_string_lossy());
+    let metadata = fs::metadata(&absolute_path).map_err(|error| {
+        InputError(format!(
+            "Plan file {displayed_path} cannot be accessed: {error}"
+        ))
+    })?;
+    if !metadata.is_file() {
+        return Err(InputError(format!("Plan file {displayed_path} is not a regular file")).into());
+    }
+
+    let file = open(&absolute_path).map_err(|error| {
+        InputError(format!(
+            "Plan file {displayed_path} cannot be opened: {error}"
+        ))
+    })?;
+    if !inspect(&file)
+        .with_context(|| format!("Failed to inspect opened plan file {displayed_path}"))?
+    {
+        return Err(InputError(format!("Plan file {displayed_path} is not a regular file")).into());
+    }
+
+    let metadata = file
+        .metadata()
+        .with_context(|| format!("Failed to inspect opened plan file {displayed_path}"))?;
+    if metadata.len() > MAX_VERIFY_PLAN_BYTES as u64 {
+        return Err(InputError(format!(
+            "Plan file {displayed_path} exceeds the 16 MiB limit"
+        ))
+        .into());
+    }
+
+    let bytes = read(file).with_context(|| format!("Failed to read plan file {displayed_path}"))?;
+    if bytes.len() > MAX_VERIFY_PLAN_BYTES {
+        return Err(InputError(format!(
+            "Plan file {displayed_path} exceeds the 16 MiB limit"
+        ))
+        .into());
+    }
+
+    let (name_path, resolved_path) = path_aliases(&absolute_path);
+    Ok((
+        bytes,
+        VerifyPlanFileInfo {
+            path: path.to_path_buf(),
+            name_path,
+            resolved_path,
+        },
+    ))
+}
+
+fn read_verify_plan_bytes(file: File) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    file.take(MAX_VERIFY_PLAN_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    Ok(bytes)
 }
 
 fn read_pattern_files_with_opener(
@@ -204,21 +302,33 @@ fn open_input_file(path: &Path) -> io::Result<File> {
 
 #[cfg(windows)]
 fn opened_file_is_regular(file: &File) -> io::Result<bool> {
+    use std::os::windows::io::RawHandle;
+    use windows_sys::Win32::Foundation::{GetLastError, NO_ERROR, SetLastError};
     use windows_sys::Win32::Storage::FileSystem::GetFileType;
 
-    opened_file_is_regular_with_file_type(file, |handle| unsafe { GetFileType(handle) })
+    opened_file_is_regular_with_file_type(file, |handle: RawHandle| unsafe {
+        SetLastError(NO_ERROR);
+        let file_type = GetFileType(handle);
+        if file_type == windows_sys::Win32::Storage::FileSystem::FILE_TYPE_UNKNOWN {
+            let error = GetLastError();
+            if error != NO_ERROR {
+                return Err(io::Error::from_raw_os_error(error as i32));
+            }
+        }
+        Ok(file_type)
+    })
 }
 
 #[cfg(windows)]
 fn opened_file_is_regular_with_file_type(
     file: &File,
-    get_file_type: impl FnOnce(std::os::windows::io::RawHandle) -> u32,
+    get_file_type: impl FnOnce(std::os::windows::io::RawHandle) -> io::Result<u32>,
 ) -> io::Result<bool> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::FILE_TYPE_DISK;
 
     let metadata = file.metadata()?;
-    let file_type = get_file_type(file.as_raw_handle());
+    let file_type = get_file_type(file.as_raw_handle())?;
     Ok(file_type == FILE_TYPE_DISK && metadata.is_file())
 }
 
@@ -308,6 +418,44 @@ pub(super) fn write_pattern_file_report(
     output.flush()
 }
 
+pub(super) fn write_verify_plan_file_warning(
+    output: &mut impl Write,
+    file: Option<&VerifyPlanFileInfo>,
+    plan: &RemovalPlan,
+) -> io::Result<()> {
+    let Some(file) = file else {
+        return Ok(());
+    };
+
+    let name_is_deleted = file
+        .name_path
+        .as_deref()
+        .is_some_and(|path| is_deletion_target(path, plan));
+    let resolved_is_deleted = file
+        .resolved_path
+        .as_deref()
+        .is_some_and(|path| is_deletion_target(path, plan));
+    let reason = if name_is_deleted && resolved_is_deleted {
+        Some("its name and resolved target are deletion targets")
+    } else if name_is_deleted {
+        Some("its name is a deletion target")
+    } else if resolved_is_deleted {
+        Some("its resolved target is a deletion target")
+    } else {
+        None
+    };
+
+    if let Some(reason) = reason {
+        writeln!(
+            output,
+            "WARNING: Plan file {} may be deleted because {reason}.",
+            escape_input_diagnostic(&file.path.to_string_lossy())
+        )?;
+        output.flush()?;
+    }
+    Ok(())
+}
+
 fn is_deletion_target(path: &Path, plan: &RemovalPlan) -> bool {
     plan.delete_items()
         .iter()
@@ -318,9 +466,10 @@ fn is_deletion_target(path: &Path, plan: &RemovalPlan) -> bool {
 mod tests {
     use super::super::error::InputError;
     use super::{
-        MAX_PATTERN_FILE_BYTES, open_input_file, opened_file_is_regular, read_pattern_file_bytes,
-        read_pattern_files, read_pattern_files_with_hooks, read_pattern_files_with_opener,
-        read_patterns, write_pattern_file_report,
+        MAX_PATTERN_FILE_BYTES, MAX_VERIFY_PLAN_BYTES, open_input_file, opened_file_is_regular,
+        read_pattern_file_bytes, read_pattern_files, read_pattern_files_with_hooks,
+        read_pattern_files_with_opener, read_patterns, read_verify_plan_file,
+        read_verify_plan_file_with_hooks, write_pattern_file_report,
     };
     use assert_fs::prelude::*;
     use remove_except::build_plan;
@@ -341,6 +490,73 @@ mod tests {
                 .to_string()
                 .contains("Failed to read pattern file patterns.txt")
         );
+        assert!(matches!(
+            super::super::classify_run_error(error),
+            super::super::CliError::Runtime(_)
+        ));
+    }
+
+    #[test]
+    fn verify_plan_file_enforces_the_exact_byte_limit() {
+        let temp = assert_fs::TempDir::new().unwrap();
+        let file = temp.child("plan.json");
+        file.write_binary(&vec![b' '; MAX_VERIFY_PLAN_BYTES])
+            .unwrap();
+
+        let (bytes, _) =
+            read_verify_plan_file(PathBuf::from("plan.json").as_path(), temp.path()).unwrap();
+        assert_eq!(bytes.len(), MAX_VERIFY_PLAN_BYTES);
+
+        file.write_binary(&vec![b' '; MAX_VERIFY_PLAN_BYTES + 1])
+            .unwrap();
+        let error = read_verify_plan_file(file.path(), temp.path()).unwrap_err();
+        assert!(error.downcast_ref::<InputError>().is_some());
+        assert!(error.to_string().contains("16 MiB limit"));
+    }
+
+    #[test]
+    fn verify_plan_file_does_not_read_when_handle_inspection_fails_or_rejects() {
+        let temp = assert_fs::TempDir::new().unwrap();
+        let file = temp.child("plan.json");
+        file.write_str("{}").unwrap();
+
+        let error = read_verify_plan_file_with_hooks(
+            PathBuf::from("plan.json").as_path(),
+            temp.path(),
+            open_input_file,
+            |_| Err(std::io::Error::other("injected handle inspection failure")),
+            |_| panic!("plan file must not be read after handle inspection fails"),
+        )
+        .unwrap_err();
+        assert!(matches!(
+            super::super::classify_run_error(error),
+            super::super::CliError::Runtime(_)
+        ));
+
+        let error = read_verify_plan_file_with_hooks(
+            PathBuf::from("plan.json").as_path(),
+            temp.path(),
+            open_input_file,
+            |_| Ok(false),
+            |_| panic!("plan file must not be read after a non-regular result"),
+        )
+        .unwrap_err();
+        assert!(error.downcast_ref::<InputError>().is_some());
+    }
+
+    #[test]
+    fn verify_plan_file_read_failure_is_a_runtime_error() {
+        let temp = assert_fs::TempDir::new().unwrap();
+        temp.child("plan.json").write_str("{}").unwrap();
+
+        let error = read_verify_plan_file_with_hooks(
+            PathBuf::from("plan.json").as_path(),
+            temp.path(),
+            open_input_file,
+            |_| Ok(true),
+            |_| Err(std::io::Error::other("injected plan read failure")),
+        )
+        .unwrap_err();
         assert!(matches!(
             super::super::classify_run_error(error),
             super::super::CliError::Runtime(_)
@@ -447,11 +663,26 @@ mod tests {
         let is_regular = super::opened_file_is_regular_with_file_type(&opened, |handle| {
             queried = true;
             assert_eq!(handle, opened.as_raw_handle());
-            FILE_TYPE_CHAR
+            Ok(FILE_TYPE_CHAR)
         })
         .unwrap();
         assert!(queried);
         assert!(!is_regular);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_opened_handle_type_query_errors_are_runtime_errors() {
+        let temp = assert_fs::TempDir::new().unwrap();
+        let file = temp.child("regular.txt");
+        file.write_str("keep\n").unwrap();
+        let opened = open_input_file(file.path()).unwrap();
+
+        let error = super::opened_file_is_regular_with_file_type(&opened, |_| {
+            Err(std::io::Error::other("injected GetFileType failure"))
+        })
+        .unwrap_err();
+        assert_eq!(error.to_string(), "injected GetFileType failure");
     }
 
     #[cfg(unix)]

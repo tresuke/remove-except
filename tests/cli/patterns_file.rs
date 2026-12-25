@@ -198,6 +198,25 @@ fn pattern_file_help_and_readmes_describe_io_classification() {
     for expected in ["UTF-8", "LF or CRLF", "exit code 2", "exit code 1"] {
         assert!(details.contains(expected), "{expected}: {details}");
     }
+    let verify_details = help
+        .split_once("--verify-plan")
+        .unwrap()
+        .1
+        .split_once("--require-match")
+        .unwrap()
+        .0
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    for expected in ["16 MiB", "duplicate JSON object keys", "Requires --dry-run"] {
+        assert!(
+            verify_details.contains(expected),
+            "{expected}: {verify_details}"
+        );
+    }
+    let normalized_help = help.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(normalized_help.contains("invalid plan input exits 2"));
+    assert!(normalized_help.contains("output or terminal errors exit 1"));
     let english = include_str!("../../README.md");
     let japanese = include_str!("../../README.ja.md");
     assert!(english.contains("reading after opening exits with code 1"));
@@ -207,6 +226,10 @@ fn pattern_file_help_and_readmes_describe_io_classification() {
     );
     assert!(japanese.contains("開いた後の読み取りI/Oエラーは終了コード1"));
     assert!(japanese.contains("開けない場合や通常ファイルでない場合は終了コード2"));
+    assert!(english.contains("opened-handle inspection or read I/O failure exits with code 1"));
+    assert!(english.contains("duplicate object keys at every depth"));
+    assert!(japanese.contains("開いたハンドルの検査・読み取りI/O失敗は終了コード1"));
+    assert!(japanese.contains("すべての階層のJSONオブジェクトで重複キーを拒否"));
 }
 
 #[test]

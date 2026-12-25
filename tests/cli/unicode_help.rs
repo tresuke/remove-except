@@ -270,6 +270,7 @@ fn help_documents_pipeline_options_and_exit_codes() {
 
     assert!(output.contains("--patterns-from-stdin"));
     assert!(output.contains("--patterns-file"));
+    assert!(output.contains("--verify-plan <FILE>"));
     assert!(output.contains("--size-at-least <BYTES>"));
     assert!(output.contains("--size-below <BYTES>"));
     assert!(output.contains("--require-match"));
@@ -285,6 +286,9 @@ fn help_documents_pipeline_options_and_exit_codes() {
     assert!(normalized.contains("viewer startup or terminal errors exit 1"));
     assert!(normalized.contains("1 MiB raw-byte limit"));
     assert!(normalized.contains("256 times"));
+    assert!(normalized.contains("16 MiB"));
+    assert!(normalized.contains("Status notifications follow successful display"));
+    assert!(normalized.contains("not a filesystem snapshot or object-identity guarantee"));
     assert!(normalized.contains("Pending viewer input is discarded"));
     assert!(normalized.contains("Only newline-terminated y/yes confirms"));
     for code in [

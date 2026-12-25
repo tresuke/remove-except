@@ -2,6 +2,76 @@ use super::*;
 use assert_fs::prelude::*;
 
 #[test]
+fn pre_deletion_diagnostic_write_failure_exits_without_deleting() {
+    for (args, json) in [
+        (vec!["--pager", "never", "missing.txt"], false),
+        (vec!["--force", "--pager", "never", "missing.txt"], false),
+        (vec!["--pager", "auto", "keep.txt"], false),
+        (
+            vec![
+                "--force",
+                "--max-delete-items",
+                "0",
+                "--pager",
+                "never",
+                "keep.txt",
+            ],
+            false,
+        ),
+        (
+            vec![
+                "--force", "--format", "json", "--pager", "never", "keep.txt",
+            ],
+            true,
+        ),
+    ] {
+        #[cfg(unix)]
+        let stderr_methods = [false, true];
+        #[cfg(not(unix))]
+        let stderr_methods = [false];
+        for closed_socket in stderr_methods {
+            let temp = assert_fs::TempDir::new().unwrap();
+            temp.child("keep.txt").write_str("keep").unwrap();
+            temp.child("remove.txt").write_str("remove").unwrap();
+            let file = assert_fs::NamedTempFile::new("readonly-stderr").unwrap();
+            file.write_str("").unwrap();
+            let readonly = std::process::Stdio::from(std::fs::File::open(file.path()).unwrap());
+            #[cfg(unix)]
+            let stderr = if closed_socket {
+                let (writer, reader) = std::os::unix::net::UnixStream::pair().unwrap();
+                drop(reader);
+                std::process::Stdio::from(std::os::fd::OwnedFd::from(writer))
+            } else {
+                readonly
+            };
+            #[cfg(not(unix))]
+            let stderr = {
+                assert!(!closed_socket);
+                readonly
+            };
+
+            let output = std::process::Command::new(assert_cmd::cargo::cargo_bin("remove-except"))
+                .current_dir(temp.path())
+                .args(&args)
+                .stdin(std::process::Stdio::null())
+                .stderr(stderr)
+                .output()
+                .unwrap();
+
+            assert_eq!(output.status.code(), Some(1), "{args:?}");
+            if json {
+                let plan: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+                assert_eq!(plan["schema_version"], 2);
+            } else {
+                assert!(output.stdout.is_empty(), "{args:?}");
+            }
+            temp.child("keep.txt").assert("keep");
+            temp.child("remove.txt").assert("remove");
+        }
+    }
+}
+
+#[test]
 fn force_guard_violations_reject_without_human_plan_or_deletion() {
     let temp = assert_fs::TempDir::new().unwrap();
     temp.child("remove.txt").write_str("remove").unwrap();
@@ -22,10 +92,20 @@ fn force_guard_violations_reject_without_human_plan_or_deletion() {
         .clone();
 
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(output.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "Status: deletion rejected by safety guards; nothing was removed.\n"
+    );
     assert!(stderr.contains("SAFETY GUARD: --require-match"));
     assert!(stderr.contains("SAFETY GUARD: --max-delete-items"));
     assert!(stderr.contains("Deletion rejected by safety guards; nothing was removed."));
+    let warning = stderr.find("WARNING: No items matched").unwrap();
+    let require_match = stderr.find("SAFETY GUARD: --require-match").unwrap();
+    let max_delete = stderr.find("SAFETY GUARD: --max-delete-items").unwrap();
+    let rejected = stderr
+        .find("Deletion rejected by safety guards; nothing was removed.")
+        .unwrap();
+    assert!(warning < require_match && require_match < max_delete && max_delete < rejected);
     assert!(!stderr.contains("Are you sure"));
     temp.child("remove.txt").assert("remove");
 }
@@ -47,7 +127,10 @@ fn normal_require_match_rejects_before_confirmation_and_viewer() {
             .clone();
 
         let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(output.stdout.is_empty());
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            "Status: deletion rejected by safety guards; nothing was removed.\n"
+        );
         assert!(stderr.contains("SAFETY GUARD: --require-match"));
         assert!(stderr.contains("Deletion rejected by safety guards; nothing was removed."));
         assert!(!stderr.contains("Are you sure"));

@@ -38,7 +38,7 @@ try {
     New-Item -ItemType File -Path completion-fixture.txt | Out-Null
     Assert-Candidates 'remove-except --gen' '--generate-completion'
     Assert-Candidates 'remove-except.exe --gen' '--generate-completion'
-    Assert-Candidates 'remove-except --help --ver' '--version'
+    Assert-Candidates 'remove-except --help --ver' @('--verify-plan', '--version')
     Assert-Candidates 'remove-except --generate-completion ' @('bash', 'powershell')
     Assert-Candidates 'remove-except --format j' 'json'
     Assert-Candidates 'remove-except --layout ' @('tree', 'flat')

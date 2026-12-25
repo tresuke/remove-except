@@ -90,6 +90,27 @@ pub(super) struct Args {
 
     #[arg(
         long,
+        value_name = "FILE",
+        action = clap::ArgAction::Append,
+        help_heading = "Execution and safety",
+        help = "Compare a saved schema 2 plan with the current plan (requires --dry-run; 16 MiB limit)",
+        long_help = concat!(
+            "Compare a saved schema 2 plan with a plan rebuilt from the ",
+            "current arguments. Requires --dry-run and may be specified ",
+            "once. The file is limited to 16 MiB and duplicate JSON ",
+            "object keys are rejected at every depth. Its selection and ",
+            "paths are used only for comparison; current keep conditions ",
+            "are still required. Saved values never supply keep ",
+            "conditions or deletion targets. A plan comparison is not a ",
+            "filesystem snapshot or object-identity guarantee. A warning ",
+            "is shown if this file is itself in the deletion plan. Do not ",
+            "redirect stdout to this same file."
+        )
+    )]
+    pub(super) verify_plan: Vec<PathBuf>,
+
+    #[arg(
+        long,
         help_heading = "Execution and safety",
         help = "Reject deletion unless at least one item directly matches all keep conditions",
         long_help = "Reject deletion when the direct keep-match count is zero, including when there are no deletion targets."
@@ -171,7 +192,10 @@ pub(super) struct Args {
             "direct_match_count, guards, guard_violations, selection, ",
             "keep_items, delete_items, and delete_roots to stdout. ",
             "Messages and prompts go to stderr. New fields may be added ",
-            "without changing schema_version."
+            "without changing schema_version. --verify-plan compares ",
+            "a schema 2 file with the plan rebuilt from current arguments; ",
+            "it requires --dry-run, writes comparison results and status ",
+            "notifications to stderr, and leaves this JSON object unchanged."
         )
     )]
     pub(super) format: OutputFormat,
@@ -302,6 +326,18 @@ pub(super) fn validate_option_combinations(args: &Args) -> Result<(), clap::Erro
         return Err(Args::command().error(
             clap::error::ErrorKind::ArgumentConflict,
             "--patterns-file can be specified at most 256 times",
+        ));
+    }
+    if args.verify_plan.len() > 1 {
+        return Err(Args::command().error(
+            clap::error::ErrorKind::ArgumentConflict,
+            "--verify-plan can be specified only once",
+        ));
+    }
+    if !args.verify_plan.is_empty() && !args.dry_run {
+        return Err(Args::command().error(
+            clap::error::ErrorKind::ArgumentConflict,
+            "--verify-plan requires --dry-run",
         ));
     }
     if args.max_delete_items.len() > 1 {

@@ -1,3 +1,4 @@
+use super::FallibleStderr;
 use super::display::write_selection_bounds;
 use super::paths::{display_root_path, escape_terminal_text};
 use super::selection::Selection;
@@ -92,7 +93,7 @@ pub(super) fn confirm_deletion(has_summaries: bool) -> Result<bool> {
 }
 
 fn write_prompt(prompt: &str) -> io::Result<()> {
-    let mut prompt_output = io::stderr().lock();
+    let mut prompt_output = FallibleStderr::default();
     write!(prompt_output, "{prompt} [y/N] ")?;
     prompt_output.flush()
 }
