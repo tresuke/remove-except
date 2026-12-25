@@ -32,7 +32,8 @@ pub(crate) enum Outcome {
 
 pub(super) fn run(args: Args) -> Result<Outcome> {
     if args.format == OutputFormat::Json {
-        return run_with_plan_builder(args, build_plan_with_options, &mut io::stdout());
+        let mut output = FallibleStdout::default();
+        return run_with_plan_builder(args, build_plan_with_options, &mut output);
     }
 
     let mut output = FallibleStdout::default();

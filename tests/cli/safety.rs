@@ -16,6 +16,16 @@ fn unreadable_stdout_in_dry_run_stops_with_runtime_error() {
     assert_unreadable_stdout_stops_before_execution(&["--dry-run"]);
 }
 
+#[test]
+fn unreadable_json_stdout_stops_before_confirmation_or_deletion() {
+    assert_unreadable_stdout_stops_before_execution(&["--format", "json"]);
+}
+
+#[test]
+fn unreadable_json_stdout_with_force_stops_before_deletion() {
+    assert_unreadable_stdout_stops_before_execution(&["--format", "json", "--force"]);
+}
+
 fn assert_unreadable_stdout_stops_before_execution(extra_args: &[&str]) {
     use std::io::Read;
     use std::process::{Command as ProcessCommand, Stdio};
@@ -40,6 +50,10 @@ fn assert_unreadable_stdout_stops_before_execution(extra_args: &[&str]) {
         .output()
         .unwrap();
     assert_eq!(result.status.code(), Some(1), "{extra_args:?}: {result:?}");
+    assert!(
+        String::from_utf8_lossy(&result.stderr).contains("Error:"),
+        "{extra_args:?}: output failure was not reported"
+    );
     assert!(
         !String::from_utf8_lossy(&result.stderr).contains("[y/N]"),
         "{extra_args:?}: confirmation was requested"
