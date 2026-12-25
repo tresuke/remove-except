@@ -172,17 +172,26 @@ pub(crate) struct Viewer {
 
 impl Viewer {
     pub(crate) fn prepare(document: &Document) -> io::Result<Self> {
-        let term = Term::stdout();
-        if !term.features().is_attended() || console::is_dumb() {
+        let stdout = Term::stdout();
+        if !stdout.features().is_attended() || console::is_dumb() {
             return Err(io::Error::other(
                 "Standard output is not a supported interactive terminal",
             ));
         }
-        let size = term
+        let size = stdout
             .size_checked()
             .ok_or_else(|| io::Error::other("Cannot determine terminal size"))?;
         let page = document.page(size)?;
         let input = terminal::Terminal::open()?;
+        #[cfg(unix)]
+        let term = {
+            use std::os::fd::AsFd;
+
+            let output: std::fs::File = io::stdout().as_fd().try_clone_to_owned()?.into();
+            Term::read_write_pair_with_style(input.clone_input()?, output, stdout.style())
+        };
+        #[cfg(windows)]
+        let term = stdout;
         Ok(Self {
             term,
             input,
@@ -272,7 +281,7 @@ impl Viewer {
             screen.push_str(&line);
             screen.push('\n');
         }
-        let mut output = io::stdout().lock();
+        let mut output = self.term.clone();
         output.write_all(screen.as_bytes())?;
         output.flush()
     }

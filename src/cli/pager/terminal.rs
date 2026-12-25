@@ -36,6 +36,11 @@ impl Terminal {
         })
     }
 
+    #[cfg(unix)]
+    pub(super) fn clone_input(&self) -> io::Result<File> {
+        self.input.try_clone()
+    }
+
     pub(super) fn start(&mut self) -> io::Result<()> {
         // Mark active before changing the mode so a partial failure also restores it.
         self.active = true;

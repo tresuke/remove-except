@@ -1,6 +1,7 @@
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -21,6 +22,7 @@ enum Input {
 struct Setup {
     input: Input,
     size: (u16, u16),
+    readonly_stdout: bool,
     /// Whether the PTY becomes the child's controlling terminal after setsid.
     controlling_terminal: bool,
 }
@@ -159,6 +161,7 @@ impl Session {
             Setup {
                 input,
                 size,
+                readonly_stdout: false,
                 controlling_terminal: true,
             },
             configure,
@@ -209,8 +212,20 @@ impl Session {
             .current_dir(root)
             .args(extra)
             .env("TERM", "xterm")
-            .stdout(Stdio::from(slave.try_clone().unwrap()))
             .stderr(Stdio::from(slave.try_clone().unwrap()));
+        let stdout = if setup.readonly_stdout {
+            let mut name = [0 as libc::c_char; 1024];
+            assert_eq!(
+                unsafe { libc::ttyname_r(slave.as_raw_fd(), name.as_mut_ptr(), name.len()) },
+                0
+            );
+            let path = unsafe { std::ffi::CStr::from_ptr(name.as_ptr()) };
+            let path = std::ffi::OsStr::from_bytes(path.to_bytes());
+            Stdio::from(std::fs::OpenOptions::new().read(true).open(path).unwrap())
+        } else {
+            Stdio::from(slave.try_clone().unwrap())
+        };
+        command.stdout(stdout);
         match setup.input {
             Input::PipedPatterns => {
                 command.arg("--patterns-from-stdin").stdin(Stdio::piped());
@@ -264,6 +279,15 @@ impl Session {
     fn send(&mut self, keys: &[u8]) {
         self.master.write_all(keys).unwrap();
         self.master.flush().unwrap();
+    }
+
+    fn input_is_raw(&self) -> bool {
+        let mut mode = std::mem::MaybeUninit::uninit();
+        // The parent retains a valid slave descriptor for checking the current mode.
+        if unsafe { libc::tcgetattr(self.slave.as_raw_fd(), mode.as_mut_ptr()) } == -1 {
+            return false;
+        }
+        unsafe { mode.assume_init().c_lflag != self.original.c_lflag }
     }
 
     fn wait_for(&mut self, marker: &str) {
@@ -993,6 +1017,7 @@ fn pty_without_controlling_terminal_cannot_open_viewer_input() {
             Setup {
                 input: Input::Terminal,
                 size: (24, 100),
+                readonly_stdout: false,
                 controlling_terminal: false,
             },
             |_| {},
@@ -1039,10 +1064,58 @@ fn pty_ctrl_d_and_alt_letters_are_ignored_by_the_viewer() {
 }
 
 #[test]
+fn pty_viewer_stdout_write_failure_stops_before_confirmation_or_deletion() {
+    let root = fixture();
+    let mut session = Session::start_setup(
+        root.path(),
+        &["--pager", "always"],
+        Setup {
+            input: Input::Terminal,
+            size: (24, 100),
+            readonly_stdout: true,
+            controlling_terminal: true,
+        },
+        |_| {},
+    );
+
+    session.wait_until("viewer output failure or active viewer", |session| {
+        session.output.contains("[y/N]")
+            || session.output.contains("Failed to display the plan viewer")
+            || session.input_is_raw()
+    });
+    if session.input_is_raw() {
+        session.send(b"c");
+        session.wait_until("viewer output failure or confirmation", |session| {
+            session.output.contains("[y/N]")
+                || session.output.contains("Failed to display the plan viewer")
+        });
+    }
+    let confirmation_was_requested = session.output.contains("[y/N]");
+    if confirmation_was_requested {
+        session.send(b"n\n");
+    }
+    session.exit_and_drain(if confirmation_was_requested { 3 } else { 1 });
+
+    assert!(
+        !confirmation_was_requested,
+        "confirmation followed a failed viewer output: {}",
+        session.output
+    );
+    assert!(
+        session.output.contains("Failed to display the plan viewer"),
+        "{}",
+        session.output
+    );
+    root.child("keep.txt").assert("keep");
+    root.child("remove-00.txt").assert("remove");
+}
+
+#[test]
 fn pty_redirected_stdin_allows_viewer_only_without_confirmation() {
     let null_input = || Setup {
         input: Input::Null,
         size: (24, 100),
+        readonly_stdout: false,
         controlling_terminal: true,
     };
     for extra in [
