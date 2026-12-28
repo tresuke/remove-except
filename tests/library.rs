@@ -1,6 +1,6 @@
 use assert_fs::prelude::*;
 use remove_except::{
-    ItemType, ModifiedRange, PlanOptions, SizeRange, ValidationError, build_plan,
+    ItemType, ModifiedRange, PlanOptions, RemovalPlan, SizeRange, ValidationError, build_plan,
     build_plan_with_options,
 };
 #[cfg(windows)]
@@ -8,6 +8,168 @@ use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 mod support;
+
+fn assert_removal_plan_invariants(plan: &RemovalPlan, expected: &[(&str, ItemType)]) {
+    use std::collections::BTreeMap;
+
+    let keep: BTreeMap<_, _> = plan
+        .keep_items()
+        .iter()
+        .map(|item| (item.relative_path(), item.item_type()))
+        .collect();
+    assert_eq!(keep.len(), plan.keep_items().len());
+
+    let deleted: BTreeMap<_, _> = plan
+        .delete_items()
+        .iter()
+        .map(|item| (item.relative_path(), item.item_type()))
+        .collect();
+    assert_eq!(deleted.len(), plan.delete_items().len());
+
+    let mut previous_keep = None;
+    for item in plan.keep_items() {
+        if let Some(previous) = previous_keep {
+            assert!(previous < item.relative_path());
+        }
+        previous_keep = Some(item.relative_path());
+    }
+
+    let mut previous_delete = None;
+    for item in plan.delete_items() {
+        if let Some(previous) = previous_delete {
+            assert!(previous < item.relative_path());
+        }
+        previous_delete = Some(item.relative_path());
+    }
+
+    assert!(
+        plan.keep_items()
+            .iter()
+            .all(|item| !deleted.contains_key(item.relative_path()))
+    );
+    let actual: BTreeMap<_, _> = keep
+        .iter()
+        .chain(&deleted)
+        .map(|(&path, &kind)| (path, kind))
+        .collect();
+    assert_eq!(actual, expected.iter().copied().collect());
+
+    for path in keep.keys() {
+        let mut ancestor = *path;
+        while let Some((parent, _)) = ancestor.rsplit_once('/') {
+            assert_eq!(keep.get(parent), Some(&ItemType::Directory));
+            ancestor = parent;
+        }
+    }
+
+    let roots: BTreeMap<_, _> = plan
+        .delete_roots()
+        .iter()
+        .map(|item| (item.relative_path(), item.item_type()))
+        .collect();
+    assert_eq!(roots.len(), plan.delete_roots().len());
+
+    let mut previous_root = None;
+    for item in plan.delete_roots() {
+        if let Some(previous) = previous_root {
+            assert!(previous < item.relative_path());
+        }
+        previous_root = Some(item.relative_path());
+        assert_eq!(deleted.get(item.relative_path()), Some(&item.item_type()));
+    }
+
+    for root in roots.keys() {
+        for parent in roots.keys() {
+            if root != parent {
+                assert!(!root.starts_with(&format!("{parent}/")));
+                assert!(!parent.starts_with(&format!("{root}/")));
+            }
+        }
+    }
+
+    for path in deleted.keys() {
+        let covered = roots.keys().any(|root| {
+            path == root
+                || (path.starts_with(root) && path.as_bytes().get(root.len()) == Some(&b'/'))
+        });
+        assert!(covered, "{path} is not covered by delete_roots");
+    }
+
+    for path in keep.keys() {
+        assert!(
+            !roots.keys().any(|root| {
+                path == root
+                    || (path.starts_with(root) && path.as_bytes().get(root.len()) == Some(&b'/'))
+            }),
+            "{path} is kept beneath a delete root"
+        );
+    }
+
+    assert!(plan.direct_match_count() <= plan.keep_items().len());
+}
+
+#[test]
+fn removal_plan_generic_invariants_hold_for_sparse_no_match_and_all_kept_plans() {
+    let temp = assert_fs::TempDir::new().unwrap();
+    temp.child("keep/nested/keep.txt")
+        .write_str("keep")
+        .unwrap();
+    temp.child("remove/nested/deep.txt")
+        .write_str("remove")
+        .unwrap();
+    temp.child("sibling.txt").write_str("remove").unwrap();
+
+    let expected = [
+        ("keep", ItemType::Directory),
+        ("keep/nested", ItemType::Directory),
+        ("keep/nested/keep.txt", ItemType::File),
+        ("remove", ItemType::Directory),
+        ("remove/nested", ItemType::Directory),
+        ("remove/nested/deep.txt", ItemType::File),
+        ("sibling.txt", ItemType::File),
+    ];
+
+    let sparse = build_plan(temp.path(), &["keep/nested/keep.txt".to_owned()]).unwrap();
+    assert_removal_plan_invariants(&sparse, &expected);
+    assert_eq!(sparse.direct_match_count(), 1);
+    assert_eq!(
+        sparse
+            .keep_items()
+            .iter()
+            .map(|item| item.relative_path())
+            .collect::<Vec<_>>(),
+        ["keep", "keep/nested", "keep/nested/keep.txt"]
+    );
+    assert_eq!(
+        sparse
+            .delete_roots()
+            .iter()
+            .map(|item| item.relative_path())
+            .collect::<Vec<_>>(),
+        ["remove", "sibling.txt"]
+    );
+
+    let no_match = build_plan(temp.path(), &["missing.txt".to_owned()]).unwrap();
+    assert_removal_plan_invariants(&no_match, &expected);
+    assert_eq!(no_match.direct_match_count(), 0);
+    assert!(no_match.keep_items().is_empty());
+    assert_eq!(
+        no_match
+            .delete_roots()
+            .iter()
+            .map(|item| item.relative_path())
+            .collect::<Vec<_>>(),
+        ["keep", "remove", "sibling.txt"]
+    );
+
+    let all_kept = build_plan(temp.path(), &[".".to_owned()]).unwrap();
+    assert_removal_plan_invariants(&all_kept, &expected);
+    assert_eq!(all_kept.direct_match_count(), expected.len());
+
+    temp.child("keep/nested/keep.txt").assert("keep");
+    temp.child("remove/nested/deep.txt").assert("remove");
+    temp.child("sibling.txt").assert("remove");
+}
 
 #[test]
 fn modified_ranges_validate_bounds_and_retain_system_time_precision() {
