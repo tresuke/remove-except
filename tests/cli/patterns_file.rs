@@ -175,7 +175,7 @@ fn pattern_file_and_positional_inputs_produce_the_same_plan() {
 }
 
 #[test]
-fn pattern_file_help_and_readmes_describe_io_classification() {
+fn pattern_file_help_and_guides_describe_io_classification() {
     let output = Command::cargo_bin("remove-except")
         .unwrap()
         .arg("--help")
@@ -217,19 +217,22 @@ fn pattern_file_help_and_readmes_describe_io_classification() {
     let normalized_help = help.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(normalized_help.contains("invalid plan input exits 2"));
     assert!(normalized_help.contains("output or terminal errors exit 1"));
-    let english = include_str!("../../README.md");
-    let japanese = include_str!("../../README.ja.md");
-    assert!(english.contains("reading after opening exits with code 1"));
-    assert!(
-        english
-            .contains("cannot be opened or is not a regular file, the command exits with code 2")
-    );
-    assert!(japanese.contains("開いた後の読み取りI/Oエラーは終了コード1"));
-    assert!(japanese.contains("開けない場合や通常ファイルでない場合は終了コード2"));
-    assert!(english.contains("opened-handle inspection or read I/O failure exits with code 1"));
+    let english = include_str!("../../docs/automation.md");
+    let japanese = include_str!("../../docs/automation.ja.md");
+    assert!(english.contains(
+        "An inaccessible or non-regular input, invalid UTF-8, NUL, or a limit violation exits `2`."
+    ));
+    assert!(english.contains(
+        "An I/O error after opening, or an opened-handle inspection failure, exits `1`."
+    ));
+    assert!(japanese.contains(
+        "開けない／通常ファイルではない入力、不正なUTF-8、NUL、上限超過は終了コード `2`"
+    ));
+    assert!(japanese.contains("open後の読み取りI/O失敗やハンドル検査失敗は `1`"));
+    assert!(english.contains("opened-handle inspection or read I/O failure exits `1`"));
     assert!(english.contains("duplicate object keys at every depth"));
-    assert!(japanese.contains("開いたハンドルの検査・読み取りI/O失敗は終了コード1"));
-    assert!(japanese.contains("すべての階層のJSONオブジェクトで重複キーを拒否"));
+    assert!(japanese.contains("open後のハンドル検査・読み取りI/O失敗は `1`"));
+    assert!(japanese.contains("すべての階層のJSON objectで重複キーを拒否"));
 }
 
 #[test]
