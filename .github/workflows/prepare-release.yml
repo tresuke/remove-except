@@ -122,6 +122,7 @@ jobs:
           New-Item -ItemType Directory -Path $stage -Force | Out-Null
           Copy-Item $binary (Join-Path $stage "remove-except.exe")
           Copy-Item README.md, README.ja.md, LICENSE-MIT, LICENSE-APACHE $stage
+          Copy-Item docs (Join-Path $stage "docs") -Recurse
 
           $archive = "$packageName.zip"
           Compress-Archive -Path $stage -DestinationPath $archive -CompressionLevel Optimal
@@ -208,6 +209,7 @@ jobs:
           mkdir -p "$stage"
           cp "$binary" "$stage/remove-except"
           cp README.md README.ja.md LICENSE-MIT LICENSE-APACHE "$stage/"
+          cp -R docs "$stage/"
 
           archive="$package_name.tar.gz"
           tar -czf "$archive" -C dist "$package_name"
