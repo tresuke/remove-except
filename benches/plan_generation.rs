@@ -9,6 +9,8 @@ const GROUPS: usize = 32;
 const FILES_PER_GROUP: usize = 64;
 const LARGE_GROUPS: usize = 16;
 const LARGE_FILES_PER_GROUP: usize = 512;
+const BROAD_50K_GROUPS: usize = 100;
+const BROAD_50K_FILES_PER_GROUP: usize = 500;
 const DEEP_LEVELS: usize = 24;
 
 struct BenchmarkCase<'a> {
@@ -19,13 +21,14 @@ struct BenchmarkCase<'a> {
 }
 
 fn main() {
-    let (samples, iterations) = parse_args();
+    let (samples, iterations, include_50k) = parse_args();
     let (wide_fixture, wide_item_count) = create_wide_fixture();
     let (large_fixture, large_item_count) =
         create_wide_fixture_with(LARGE_GROUPS, LARGE_FILES_PER_GROUP);
     let (deep_fixture, deep_item_count) = create_deep_fixture();
+    let broad_fixture = include_50k.then(create_broad_50k_fixture);
 
-    let cases = [
+    let mut cases = vec![
         BenchmarkCase {
             name: "wide_sparse_single_glob",
             root: wide_fixture.path(),
@@ -72,6 +75,43 @@ fn main() {
         },
     ];
 
+    if let Some((fixture, item_count)) = &broad_fixture {
+        cases.extend([
+            BenchmarkCase {
+                name: "broad_50k_sparse_single_glob",
+                root: fixture.path(),
+                patterns: vec!["**/item-000.txt".to_owned()],
+                item_count: *item_count,
+            },
+            BenchmarkCase {
+                name: "broad_50k_many_globs",
+                root: fixture.path(),
+                patterns: (0..BROAD_50K_GROUPS / 2)
+                    .map(|group| format!("group-{group:03}/*.txt"))
+                    .collect(),
+                item_count: *item_count,
+            },
+            BenchmarkCase {
+                name: "broad_50k_literal_directory",
+                root: fixture.path(),
+                patterns: vec!["group-000".to_owned()],
+                item_count: *item_count,
+            },
+            BenchmarkCase {
+                name: "broad_50k_all_items_kept",
+                root: fixture.path(),
+                patterns: vec![".".to_owned()],
+                item_count: *item_count,
+            },
+            BenchmarkCase {
+                name: "broad_50k_no_match",
+                root: fixture.path(),
+                patterns: vec!["missing".to_owned()],
+                item_count: *item_count,
+            },
+        ]);
+    }
+
     println!("Plan generation benchmark: {samples} samples, {iterations} iterations/sample");
     for case in cases {
         run_case(&case, samples, iterations);
@@ -93,6 +133,19 @@ fn create_wide_fixture_with(groups: usize, files_per_group: usize) -> (TempDir, 
         }
     }
     (fixture, groups * (files_per_group + 1))
+}
+
+fn create_broad_50k_fixture() -> (TempDir, usize) {
+    let fixture = TempDir::new().expect("create 50k benchmark fixture");
+    for group in 0..BROAD_50K_GROUPS {
+        let directory = fixture.path().join(format!("group-{group:03}"));
+        fs::create_dir(&directory).expect("create 50k benchmark group");
+        for file in 0..BROAD_50K_FILES_PER_GROUP {
+            fs::write(directory.join(format!("item-{file:03}.txt")), b"x")
+                .expect("create benchmark file");
+        }
+    }
+    (fixture, BROAD_50K_GROUPS * (BROAD_50K_FILES_PER_GROUP + 1))
 }
 
 fn create_deep_fixture() -> (TempDir, usize) {
@@ -141,13 +194,18 @@ fn print_sample_range(samples: &[Duration]) {
     );
 }
 
-fn parse_args() -> (usize, usize) {
+fn parse_args() -> (usize, usize, bool) {
     let mut samples = 9;
     let mut iterations = 3;
+    let mut include_50k = false;
     let mut args = std::env::args().skip(1);
 
     while let Some(argument) = args.next() {
         if argument == "--bench" {
+            continue;
+        }
+        if argument == "--include-50k" {
+            include_50k = true;
             continue;
         }
         let value = args
@@ -165,5 +223,5 @@ fn parse_args() -> (usize, usize) {
         }
     }
 
-    (samples, iterations)
+    (samples, iterations, include_50k)
 }

@@ -354,9 +354,12 @@ cargo publish --locked
 
 `plan_generation` ベンチマークは計測前に一時 fixture を作成します。fixture 作成と初回の warm-up は計測時間に含めません。ケースには、単一 glob・複数 glob・リテラルディレクトリー・全件保持を比較する広い2,080項目のツリー、疎な一致と全件保持を比較する8,208項目のツリー、深さのある48項目のツリーが含まれます。各ケースは中央値、サンプル範囲、走査項目数、パターン数、概算 items/秒を出力します。保持率や glob 数を変える場合は、関連するケースを重点的に確認します。
 
+`--include-50k` を指定すると、広い50,100項目の fixture も作成し、疎な一致、複数 glob、リテラルディレクトリー、全件保持、0件一致を計測します。指定しなければこの fixture は作成しません。`build_plan` の計測には各計画の破棄を含みます。
+
 ```sh
 cargo bench --bench plan_generation
 cargo bench --bench plan_generation -- --samples 25 --iterations 10
+cargo bench --bench plan_generation -- --include-50k --samples 25 --iterations 10
 ```
 
 既定の9サンプル×3反復は短時間の確認用です。比較では同じ OS、マシン、引数で25サンプル×10反復を使います。Windows ネイティブと Ubuntu の両方で計測し、Ubuntu では Linux ホーム配下の同期済みコピーを使って Ubuntu のリリースを記録します。対象ケースと計測条件も記録してください。中央値だけでなくサンプル範囲も確認し、範囲が重なり差が重要な場合は50サンプル×20反復で再計測します。OS 間や異なるケース間で絶対時間や改善率を合算しません。範囲が重なる小さな差を改善と断定しないでください。

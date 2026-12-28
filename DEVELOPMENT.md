@@ -354,9 +354,12 @@ After upload, verify the crates.io version page/API and install the exact versio
 
 The `plan_generation` benchmark creates temporary fixtures before timing; fixture generation and the initial warm-up are outside the measurement interval. Its cases compare a broad 2,080-item tree with one glob, multiple globs, a literal directory, and all items kept; an 8,208-item tree with both sparse-match and all-items-kept cases; and matches in a deep 48-item tree. Each case reports the median, sample range, number of scanned items, number of patterns, and approximate items per second. Emphasize relevant cases when changing keep ratios or glob counts.
 
+Pass `--include-50k` to also create a broad 50,100-item fixture and measure sparse-match, multiple-glob, literal-directory, all-kept, and no-match cases. This fixture is not created by default. The `build_plan` timing includes dropping each resulting plan.
+
 ```sh
 cargo bench --bench plan_generation
 cargo bench --bench plan_generation -- --samples 25 --iterations 10
+cargo bench --bench plan_generation -- --include-50k --samples 25 --iterations 10
 ```
 
 The default 9 samples × 3 iterations are for quick checks. For comparisons, use 25 samples × 10 iterations with the same OS, machine, and arguments. Measure on native Windows and Ubuntu; on Ubuntu, use a synchronized repository copy under the Linux home directory and record the Ubuntu release. Record target cases and measurement conditions. Review sample ranges as well as medians; if ranges overlap and the difference matters, repeat with 50 samples × 20 iterations. Do not combine absolute timings or improvement percentages across operating systems or unrelated cases. Do not claim a small change is an improvement when ranges overlap.
